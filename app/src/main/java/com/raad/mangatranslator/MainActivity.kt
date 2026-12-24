@@ -20,6 +20,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.accessibility.AccessibilityManager
 import android.widget.ArrayAdapter
+import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -33,6 +34,7 @@ import com.raad.mangatranslator.databinding.ActivityMainBinding
 import com.raad.mangatranslator.service.ScreenCaptureService
 import com.raad.mangatranslator.util.PortalSite
 import com.raad.mangatranslator.util.QuickPortalManager
+import com.raad.mangatranslator.util.ReadingSiteStore
 import com.raad.mangatranslator.util.SecurePreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -48,6 +50,8 @@ class MainActivity : AppCompatActivity() {
     private val langCodes = listOf("auto", "en", "ja", "ko", "zh")
 
     private val prefs by lazy { getSharedPreferences("raad_translator_prefs", Context.MODE_PRIVATE) }
+    private val readingSites by lazy { ReadingSiteStore(prefs) }
+    private var selectedReadingCategory: String? = null
 
     // Tracks whether the user is currently viewing the Public Portal tab or the Encrypted Private (+18) Vault tab
     private var isViewingPrivateVault = false
@@ -91,11 +95,107 @@ class MainActivity : AppCompatActivity() {
         binding.navHome.setOnClickListener {
             binding.pageHome.visibility = View.VISIBLE
             binding.pageSettings.visibility = View.GONE
+            binding.pageReading.visibility = View.GONE
         }
         binding.navSettings.setOnClickListener {
             binding.pageHome.visibility = View.GONE
             binding.pageSettings.visibility = View.VISIBLE
+            binding.pageReading.visibility = View.GONE
         }
+        binding.navReading.setOnClickListener {
+            binding.pageHome.visibility = View.GONE
+            binding.pageSettings.visibility = View.GONE
+            binding.pageReading.visibility = View.VISIBLE
+        }
+        binding.btnReadingArabic.setOnClickListener { showReadingCategory("ar") }
+        binding.btnReadingEnglish.setOnClickListener { showReadingCategory("en") }
+        binding.btnReadingBack.setOnClickListener {
+            selectedReadingCategory = null
+            binding.readingCategories.visibility = View.VISIBLE
+            binding.readingList.visibility = View.GONE
+        }
+        binding.btnReadingAdd.setOnClickListener { showAddReadingSite() }
+    }
+
+    private fun showReadingCategory(category: String) {
+        selectedReadingCategory = category
+        binding.readingCategories.visibility = View.GONE
+        binding.readingList.visibility = View.VISIBLE
+        binding.tvReadingListTitle.text = if (category == "ar") "مواقعي العربية" else "مواقعي الإنجليزية"
+        refreshReadingSites()
+    }
+
+    private fun refreshReadingSites() {
+        val category = selectedReadingCategory ?: return
+        val sites = try { readingSites.list(category) } catch (_: Exception) {
+            Toast.makeText(this, "تعذّر قراءة المواقع المحفوظة", Toast.LENGTH_LONG).show()
+            return
+        }
+        val container = binding.readingSitesContainer
+        container.removeAllViews()
+        binding.tvReadingEmpty.visibility = if (sites.isEmpty()) View.VISIBLE else View.GONE
+        for (site in sites) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val open = TextView(this).apply {
+                text = "${site.title}\n${site.url}"
+                textSize = 15f
+                setTextColor(getColor(R.color.text_primary))
+                setPadding(12, 24, 12, 24)
+                contentDescription = "فتح ${site.title}"
+                setOnClickListener {
+                    try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(site.url))) }
+                    catch (_: Exception) { Toast.makeText(this@MainActivity, "تعذّر فتح الموقع", Toast.LENGTH_SHORT).show() }
+                }
+            }
+            val remove = Button(this).apply {
+                text = "حذف"
+                contentDescription = "حذف ${site.title}"
+                setOnClickListener {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setMessage("حذف ${site.title} من القائمة؟")
+                        .setNegativeButton("إلغاء", null)
+                        .setPositiveButton("حذف") { _, _ ->
+                            try { readingSites.remove(category, site.id); refreshReadingSites() }
+                            catch (_: Exception) { Toast.makeText(this@MainActivity, "تعذّر حذف الموقع", Toast.LENGTH_LONG).show() }
+                        }.show()
+                }
+            }
+            row.addView(open, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(remove)
+            container.addView(row)
+        }
+    }
+
+    private fun showAddReadingSite() {
+        val category = selectedReadingCategory ?: return
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = (20 * resources.displayMetrics.density).toInt()
+            setPadding(pad, 0, pad, 0)
+        }
+        val title = EditText(this).apply { hint = "اسم الموقع (اختياري)"; inputType = InputType.TYPE_CLASS_TEXT }
+        val url = EditText(this).apply { hint = "رابط الموقع"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI }
+        wrapper.addView(title)
+        wrapper.addView(url)
+        val dialog = AlertDialog.Builder(this).setTitle("إضافة موقع")
+            .setView(wrapper).setNegativeButton("إلغاء", null).setPositiveButton("حفظ", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                try {
+                    readingSites.add(category, title.text.toString(), url.text.toString())
+                    dialog.dismiss()
+                    refreshReadingSites()
+                } catch (e: IllegalArgumentException) {
+                    url.error = e.message ?: "تأكد من الرابط"
+                } catch (_: Exception) {
+                    Toast.makeText(this, "تعذّر حفظ الموقع", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        dialog.show()
     }
 
     private fun resolveSelectedLanguageCode(): String {

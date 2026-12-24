@@ -18,4 +18,4 @@ After a text-only Gemini request fails or reaches its five-second deadline, the 
 
 The updated build passed 47 local unit tests. On-device sample Gemini-text runs took 2,660 ms and 1,942 ms overall, with different content/cache state. No text timeout occurred in that short device session, so the backoff branch was verified by unit tests only; the samples do not establish an improvement versus the previous build.
 
-The sites section is hidden in this experimental interface. Site-related code and bundled data from the older source remain in the project. Do not treat this build as a replacement for the user's 2.0 installation.
+The reading tab now provides separate user-editable Arabic and English site lists. They are stored in the diagnostic app's own preferences, start empty, and are not automatically copied from the original 2.0 installation. Links open in the device's chosen browser. Older site code and bundled defaults remain in the project but are not shown in these new lists. Do not treat this build as a replacement for the user's 2.0 installation.
