@@ -1,0 +1,15 @@
+# Experimental MangaPop reconstruction
+
+This branch is an independent diagnostic build based on the available 1.8 source. Its simplified interface is reconstructed using the supplied 2.0 APK as a visual reference; it is not the original 2.0 source and does not reproduce every 2.0 change. The debug application ID ends in `.diagnostics`, so it installs beside the existing application.
+
+In novel mode with English selected and a configured Gemini key, the experimental pipeline first runs local OCR and sends recognized text to Gemini. If this attempt fails or takes more than five seconds, the existing Vision path is tried. Other modes retain the previous path. Replies must contain the correct number of non-empty translations; successful results are cached. Existing free translation also uses its previous cache and parallel fallback.
+
+## Validation
+
+- Android device: Infinix X6853, Android 16. The diagnostic package was installed alongside the existing 2.0 package.
+- Unit tests: 45 passed locally, including two new mocked Gemini-text tests. One additional local cancellation test is not present on this branch because automated review blocked uploading its existing test file.
+- Sample free-translation run: capture 23 ms, local OCR 672 ms, text translation 1,864 ms, pipeline 2,850 ms. A later sample after an update was 1,776 ms overall, but cache and page conditions were not controlled, so the numbers do not establish an improvement.
+- One rate-limit response (HTTP 429) was observed from the free translation service. Gemini with a real key, equivalent before/after trials, multilingual accuracy and extended scroll stability remain unverified.
+- Device debug logs use the `MangaPopPerf` tag for stage durations. `render_submit` measures submission to the renderer, not display scanout.
+
+The sites section is hidden in this experimental interface. Site-related code and bundled data from the older source remain in the project. Do not treat this build as a replacement for the user's 2.0 installation.

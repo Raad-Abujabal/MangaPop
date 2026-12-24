@@ -604,27 +604,27 @@ class MainActivity : AppCompatActivity() {
         val hasAccessibility = isAccessibilityServiceRunning()
 
         if (hasOverlay) {
-            binding.tvOverlayStatus.text = "✓ Floating Window (Overlay): Active"
+            binding.tvOverlayStatus.text = "✓ الظهور فوق التطبيقات: مفعّل"
             binding.tvOverlayStatus.setTextColor(Color.parseColor("#00E676"))
             binding.btnGrantOverlay.isEnabled = false
-            binding.btnGrantOverlay.text = "Active"
+            binding.btnGrantOverlay.text = "مفعّل"
         } else {
-            binding.tvOverlayStatus.text = "✗ Floating Window (Overlay): Missing"
+            binding.tvOverlayStatus.text = "• الظهور فوق التطبيقات: غير مفعّل"
             binding.tvOverlayStatus.setTextColor(Color.parseColor("#FF5252"))
             binding.btnGrantOverlay.isEnabled = true
-            binding.btnGrantOverlay.text = "Grant"
+            binding.btnGrantOverlay.text = "السماح"
         }
 
         if (hasAccessibility) {
-            binding.tvAccessibilityStatus.text = "✓ Scroll Detector Service: Active"
+            binding.tvAccessibilityStatus.text = "✓ متابعة التمرير: مفعّلة"
             binding.tvAccessibilityStatus.setTextColor(Color.parseColor("#00E676"))
             binding.btnGrantAccessibility.isEnabled = false
-            binding.btnGrantAccessibility.text = "Active"
+            binding.btnGrantAccessibility.text = "مفعّل"
         } else {
-            binding.tvAccessibilityStatus.text = "• Scroll Detector Service: Inactive"
+            binding.tvAccessibilityStatus.text = "• متابعة التمرير: غير مفعّلة"
             binding.tvAccessibilityStatus.setTextColor(Color.parseColor("#9DA5B4"))
             binding.btnGrantAccessibility.isEnabled = true
-            binding.btnGrantAccessibility.text = "Enable"
+            binding.btnGrantAccessibility.text = "تفعيل"
         }
     }
 
