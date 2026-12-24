@@ -12,4 +12,10 @@ In novel mode with English selected and a configured Gemini key, the experimenta
 - One rate-limit response (HTTP 429) was observed from the free translation service. Gemini with a real key, equivalent before/after trials, multilingual accuracy and extended scroll stability remain unverified.
 - Device debug logs use the `MangaPopPerf` tag for stage durations. `render_submit` measures submission to the renderer, not display scanout.
 
+## Text route backoff experiment
+
+After a text-only Gemini request fails or reaches its five-second deadline, the text route is temporarily skipped for 30 seconds and the existing Vision path is attempted instead. This avoids repeating the same waiting period on every new frame, but does not shorten the first timeout and can use Vision more often. Cancellation caused by a new screen is not counted as a failure.
+
+The updated build passed 47 local unit tests. On-device sample Gemini-text runs took 2,660 ms and 1,942 ms overall, with different content/cache state. No text timeout occurred in that short device session, so the backoff branch was verified by unit tests only; the samples do not establish an improvement versus the previous build.
+
 The sites section is hidden in this experimental interface. Site-related code and bundled data from the older source remain in the project. Do not treat this build as a replacement for the user's 2.0 installation.

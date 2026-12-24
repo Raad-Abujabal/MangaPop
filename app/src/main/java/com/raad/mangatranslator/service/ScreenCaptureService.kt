@@ -37,6 +37,7 @@ import com.raad.mangatranslator.engine.TranslationBatchResult
 import com.raad.mangatranslator.engine.TranslationEngine
 import com.raad.mangatranslator.engine.TranslationPipelineCoordinator
 import com.raad.mangatranslator.engine.TranslationRenderer
+import com.raad.mangatranslator.engine.TextRouteBackoff
 import com.raad.mangatranslator.model.TranslatedBubble
 import com.raad.mangatranslator.util.SecurePreferences
 import com.raad.mangatranslator.view.FloatingControlView
@@ -361,6 +362,7 @@ class ScreenCaptureService : Service() {
     private var readingMode = "novel"
 
     private val ocrEngine by lazy { OcrEngine() }
+    private val geminiTextBackoff = TextRouteBackoff()
     private val translationEngine by lazy {
         val prefs = try {
             getSharedPreferences("raad_translation_cache_store", Context.MODE_PRIVATE)
@@ -941,7 +943,8 @@ class ScreenCaptureService : Service() {
             if (geminiKey.length >= 20 && geminiKey.all { it.code in 33..126 }) {
                 // In novel mode, try local OCR plus a single text-only Gemini request.
                 // Keep the original bitmap for Vision fallback if OCR or translation fails.
-                if (readingMode == "novel" && selectedLanguage == "en") {
+                if (readingMode == "novel" && selectedLanguage == "en" &&
+                    geminiTextBackoff.isAllowed(android.os.SystemClock.elapsedRealtime())) {
                     var pendingCopy: Bitmap? = null
                     val ocrCopy = try {
                         withContext(Dispatchers.Default) {
@@ -1068,10 +1071,16 @@ class ScreenCaptureService : Service() {
                 val translationStartedAt = android.os.SystemClock.elapsedRealtime()
                 val batchResult = try {
                     if (geminiTextKey != null) {
-                        withTimeoutOrNull(5000L) {
+                        val textResult = withTimeoutOrNull(5000L) {
                             translationEngine.translateNovelWithGemini(texts, selectedLanguage, geminiTextKey)
                         }
-                            ?: return PipelineResult.TransientFailure()
+                        if (textResult == null) {
+                            geminiTextBackoff.recordFailure(android.os.SystemClock.elapsedRealtime())
+                            Log.i("MangaPopPerf", "gen=$gen stage=gemini_text_unavailable pause_ms=30000")
+                            return PipelineResult.TransientFailure()
+                        }
+                        geminiTextBackoff.recordSuccess()
+                        textResult
                     } else translationEngine.translateBatchDetailed(texts, selectedLanguage, "ar")
                 } finally {
                     Log.i("MangaPopPerf", "gen=$gen stage=text_translation elapsed_ms=${android.os.SystemClock.elapsedRealtime() - translationStartedAt}")
