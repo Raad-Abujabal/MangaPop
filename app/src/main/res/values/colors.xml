@@ -1,0 +1,16 @@
+<resources>
+    <color name="bg_dark">#121316</color>
+    <color name="card_dark">#1E2024</color>
+    <color name="card_stroke">#2D3139</color>
+    <color name="primary_accent">#00E5FF</color>
+    <color name="primary_glow">#3300E5FF</color>
+    <color name="accent_green">#00E676</color>
+    <color name="accent_red">#FF5252</color>
+    <color name="text_primary">#F0F2F5</color>
+    <color name="text_secondary">#9DA5B4</color>
+    <color name="pill_idle">#0288D1</color>
+    <color name="pill_active">#00E676</color>
+    <color name="bubble_bg">#FAFAFA</color>
+    <color name="bubble_stroke">#E0E0E0</color>
+    <color name="bubble_text">#111111</color>
+</resources>

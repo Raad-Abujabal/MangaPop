@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Red Manga Accent Shadow / Sticker Edge -->
+    <path
+        android:fillColor="#FF3366"
+        android:pathData="M31,49 C31,33 43,21 57,21 C71,21 82,33 82,49 C82,62 73,73 59,75 L53,85 L49,75 C37,74 31,63 31,49 Z" />
+
+    <!-- Pure White Classic Manga Speech Bubble -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:strokeColor="#121318"
+        android:strokeWidth="3.2"
+        android:strokeLineJoin="round"
+        android:pathData="M28,47 C28,32 39,20 54,20 C69,20 80,32 80,47 C80,60 70,71 57,73 L52,83 L47,73 C35,72 28,61 28,47 Z" />
+
+    <!-- Cute Manga Sparkle / Shonen Star (✦) -->
+    <path
+        android:fillColor="#FF3366"
+        android:pathData="M66,28 Q66,35 73,35 Q66,35 66,42 Q66,35 59,35 Q66,35 66,28 Z" />
+
+    <!-- Stylized Arabic Calligraphy Letter "ع" in bold Manga Ink style inside the bubble -->
+    <path
+        android:fillColor="#121318"
+        android:pathData="M52,38 C56,38 60,39.5 61,42 C61.8,44 60.5,46 58,47 C62,49 64,53 62,58 C59.5,63 51,64 45,61 L46.5,57 C51,59.5 56.5,58.5 57.5,55 C58.5,52 56,49.5 51,49.5 L48.5,49.5 L48.5,46.5 C52.5,46.5 57,45 56.5,42.5 C56,41 53.5,40.5 51,41 C48,41.5 45.5,43 44,45 L42,42 C44,39.5 48,38 52,38 Z" />
+
+</vector>

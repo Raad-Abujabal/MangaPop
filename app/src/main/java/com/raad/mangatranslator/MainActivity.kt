@@ -1,0 +1,696 @@
+package com.raad.mangatranslator
+
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.text.InputType
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.view.accessibility.AccessibilityManager
+import android.widget.ArrayAdapter
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.widget.doAfterTextChanged
+import androidx.lifecycle.lifecycleScope
+import com.raad.mangatranslator.databinding.ActivityMainBinding
+import com.raad.mangatranslator.service.ScreenCaptureService
+import com.raad.mangatranslator.util.PortalSite
+import com.raad.mangatranslator.util.QuickPortalManager
+import com.raad.mangatranslator.util.SecurePreferences
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var binding: ActivityMainBinding
+
+    private val languages = listOf("Auto-Detect", "English", "Japanese", "Korean", "Chinese")
+    private val langCodes = listOf("auto", "en", "ja", "ko", "zh")
+
+    private val prefs by lazy { getSharedPreferences("raad_translator_prefs", Context.MODE_PRIVATE) }
+
+    // Tracks whether the user is currently viewing the Public Portal tab or the Encrypted Private (+18) Vault tab
+    private var isViewingPrivateVault = false
+
+    // Holds a site waiting to be opened immediately after MediaProjection permission is granted
+    private var pendingPortalSiteToLaunch: PortalSite? = null
+
+    private val mediaProjectionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            startScreenCaptureService(result.resultCode, result.data!!)
+            pendingPortalSiteToLaunch?.let { site ->
+                pendingPortalSiteToLaunch = null
+                binding.root.postDelayed({
+                    openSiteInPreferredBrowser(site)
+                }, 350)
+            }
+        } else {
+            pendingPortalSiteToLaunch = null
+            Toast.makeText(this, "Screen capture permission denied", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        setupReadingModeSelector()
+        setupAutoDetectSwitch()
+        setupLanguageSpinner()
+        setupFontSizeSlider()
+        setupTopZoneSlider()
+        setupGeminiInput()
+        setupButtons()
+        setupQuickPortalHub()
+    }
+
+    private fun resolveSelectedLanguageCode(): String {
+        val isAutoDetect = binding.switchAutoDetectLang.isChecked
+        val langIndex = binding.spinnerSourceLang.selectedItemPosition
+        return if (isAutoDetect) "auto" else (if (langIndex in langCodes.indices) langCodes[langIndex] else "auto")
+    }
+
+    private fun setupReadingModeSelector() {
+        val savedMode = prefs.getString("pref_reading_mode", "novel") ?: "novel"
+        if (savedMode == "manga") {
+            binding.rbModeManga.isChecked = true
+        } else {
+            binding.rbModeNovel.isChecked = true
+        }
+
+        binding.rgReadingMode.setOnCheckedChangeListener { _, checkedId ->
+            val mode = if (checkedId == R.id.rbModeManga) "manga" else "novel"
+            prefs.edit().putString("pref_reading_mode", mode).apply()
+            ScreenCaptureService.instance?.updateReadingMode(mode)
+        }
+    }
+
+    private fun setupFontSizeSlider() {
+        val savedFontSize = prefs.getFloat("pref_font_size", 15f)
+        binding.sliderFontSize.value = savedFontSize.coerceIn(10f, 24f)
+        binding.tvFontSizeValue.text = "${savedFontSize.toInt()} sp"
+
+        binding.sliderFontSize.addOnChangeListener { _, value, _ ->
+            val intVal = value.toInt()
+            binding.tvFontSizeValue.text = "$intVal sp"
+            prefs.edit().putFloat("pref_font_size", value).apply()
+            // If service is running, update live immediately!
+            ScreenCaptureService.instance?.updateFontSize(value)
+        }
+    }
+
+    private fun setupAutoDetectSwitch() {
+        val isAutoDetect = prefs.getBoolean("pref_auto_detect_lang", false)
+        binding.switchAutoDetectLang.isChecked = isAutoDetect
+        updateLanguageSelectorState(isAutoDetect)
+
+        binding.switchAutoDetectLang.setOnCheckedChangeListener { _, isChecked ->
+            prefs.edit().putBoolean("pref_auto_detect_lang", isChecked).apply()
+            updateLanguageSelectorState(isChecked)
+            ScreenCaptureService.instance?.updateSelectedLanguage(resolveSelectedLanguageCode())
+        }
+    }
+
+    private fun updateLanguageSelectorState(isAutoDetect: Boolean) {
+        binding.spinnerSourceLang.isEnabled = !isAutoDetect
+        binding.spinnerSourceLang.alpha = if (isAutoDetect) 0.45f else 1.0f
+        binding.tvSourceLangLabel.alpha = if (isAutoDetect) 0.45f else 1.0f
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updatePermissionStatuses()
+        updateServiceButtonState()
+        refreshPortalSitesUi()
+    }
+
+    private fun setupLanguageSpinner() {
+        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, languages)
+        binding.spinnerSourceLang.adapter = adapter
+
+        val savedLangIndex = prefs.getInt("pref_lang_index", 0)
+        binding.spinnerSourceLang.setSelection(savedLangIndex)
+
+        binding.spinnerSourceLang.setOnItemSelectedListener(object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
+                prefs.edit().putInt("pref_lang_index", position).apply()
+                ScreenCaptureService.instance?.updateSelectedLanguage(resolveSelectedLanguageCode())
+            }
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+        })
+    }
+
+    private fun setupTopZoneSlider() {
+        val savedTop = prefs.getInt("pref_top_zone", 14)
+        binding.sliderTopZone.value = savedTop.toFloat()
+        binding.tvTopZoneValue.text = "$savedTop%"
+
+        binding.sliderTopZone.addOnChangeListener { _, value, _ ->
+            val intVal = value.toInt()
+            binding.tvTopZoneValue.text = "$intVal%"
+            prefs.edit().putInt("pref_top_zone", intVal).apply()
+            ScreenCaptureService.instance?.updateTopDeadZone(intVal)
+        }
+    }
+
+    private fun setupGeminiInput() {
+        binding.etGeminiKey.isEnabled = false
+        lifecycleScope.launch {
+            val state = withContext(Dispatchers.IO) {
+                val key = SecurePreferences.getGeminiApiKey(this@MainActivity)
+                SecurePreferences.isKeystoreFunctional(this@MainActivity) to key
+            }
+            if (!state.first) {
+                Toast.makeText(this@MainActivity, "Android Keystore unavailable", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            binding.etGeminiKey.setText(state.second)
+            binding.etGeminiKey.isEnabled = true
+            var saveJob: Job? = null
+            binding.etGeminiKey.doAfterTextChanged {
+                saveJob?.cancel()
+                val key = it?.toString()?.trim().orEmpty()
+                saveJob = lifecycleScope.launch {
+                    delay(600)
+                    val success = withContext(Dispatchers.IO) {
+                        SecurePreferences.saveGeminiApiKey(this@MainActivity, key)
+                    }
+                    if (!success) Toast.makeText(this@MainActivity, "Failed to save API key", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun setupButtons() {
+        binding.btnGrantOverlay.setOnClickListener {
+            if (!Settings.canDrawOverlays(this)) {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+                startActivity(intent)
+            } else {
+                Toast.makeText(this, "Overlay permission already granted", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        binding.btnGrantAccessibility.setOnClickListener {
+            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+            startActivity(intent)
+            Toast.makeText(this, "Enable 'Raad Manga Translator' in Accessibility settings", Toast.LENGTH_LONG).show()
+        }
+
+        binding.btnToggleService.setOnClickListener {
+            if (ScreenCaptureService.instance != null) {
+                stopScreenCaptureService()
+            } else {
+                checkAndStartService()
+            }
+        }
+    }
+
+    private fun setupQuickPortalHub() {
+        binding.btnTabPublicSites.setOnClickListener {
+            isViewingPrivateVault = false
+            refreshPortalSitesUi()
+        }
+
+        binding.btnTabPrivateVault.setOnClickListener {
+            isViewingPrivateVault = !isViewingPrivateVault
+            refreshPortalSitesUi()
+        }
+
+        binding.btnAddPortalSite.setOnClickListener {
+            showAddPortalSiteDialog(defaultPrivate = isViewingPrivateVault)
+        }
+
+        binding.btnResumeLastSite.setOnClickListener {
+            val last = QuickPortalManager.getLastVisited(prefs)
+            if (last != null) {
+                launchPortalSiteWithTranslator(last)
+            }
+        }
+
+        refreshPortalSitesUi()
+    }
+
+    private fun refreshPortalSitesUi() {
+        val density = resources.displayMetrics.density
+
+        // Update Resume button visibility
+        val lastVisited = QuickPortalManager.getLastVisited(prefs)
+        if (lastVisited != null) {
+            binding.btnResumeLastSite.visibility = View.VISIBLE
+            binding.btnResumeLastSite.text = "⏮ متابعة: ${lastVisited.title}"
+        } else {
+            binding.btnResumeLastSite.visibility = View.GONE
+        }
+
+        // Highlight active tab
+        if (isViewingPrivateVault) {
+            binding.btnTabPrivateVault.setBackgroundColor(Color.parseColor("#FF5252"))
+            binding.btnTabPrivateVault.setTextColor(Color.WHITE)
+            binding.btnTabPublicSites.setBackgroundColor(Color.parseColor("#2D3139"))
+            binding.btnTabPublicSites.setTextColor(Color.parseColor("#9DA5B4"))
+        } else {
+            binding.btnTabPublicSites.setBackgroundColor(Color.parseColor("#00E5FF"))
+            binding.btnTabPublicSites.setTextColor(Color.parseColor("#121316"))
+            binding.btnTabPrivateVault.setBackgroundColor(Color.parseColor("#2D3139"))
+            binding.btnTabPrivateVault.setTextColor(Color.parseColor("#F0F2F5"))
+        }
+
+        val container = binding.portalSitesContainer
+        container.removeAllViews()
+
+        val sites: List<PortalSite> = if (isViewingPrivateVault) {
+            val encPrefs = SecurePreferences.getEncryptedPrefs(this) ?: prefs
+            QuickPortalManager.getPrivateVaultSites(encPrefs)
+        } else {
+            QuickPortalManager.getPublicSites(prefs)
+        }
+
+        if (sites.isEmpty() && isViewingPrivateVault) {
+            val emptyView = TextView(this).apply {
+                text = "🔒 الخزنة الخاصة (+18) فارغة حالياً.\nاضغط (➕ إضافة) لإضافة أي موقع مانهوا/مانجا خاصة أو لصق قائمة روابطك دفعة واحدة. جميع الروابط هنا مشفرة ومحفوظة محلياً فقط."
+                setTextColor(Color.parseColor("#9DA5B4"))
+                textSize = 12f
+                setPadding((8 * density).toInt(), (10 * density).toInt(), (8 * density).toInt(), (10 * density).toInt())
+            }
+            container.addView(emptyView)
+            return
+        }
+
+        // Render 2-column rows of site cards
+        var rowLayout: LinearLayout? = null
+        for (i in sites.indices) {
+            if (i % 2 == 0) {
+                rowLayout = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        if (i > 0) topMargin = (8 * density).toInt()
+                    }
+                }
+                container.addView(rowLayout)
+            }
+
+            val site = sites[i]
+            val card = createPortalSiteCardView(site, density, isLeftColumn = (i % 2 == 0))
+            rowLayout?.addView(card)
+        }
+
+        // If odd number of items, add an invisible spacer to keep 2-column symmetry
+        if (sites.size % 2 == 1 && rowLayout != null) {
+            val spacer = View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(0, 1, 1f).apply {
+                    marginStart = (4 * density).toInt()
+                }
+            }
+            rowLayout.addView(spacer)
+        }
+    }
+
+    private fun createPortalSiteCardView(
+        site: PortalSite,
+        density: Float,
+        isLeftColumn: Boolean
+    ): View {
+        val bgDrawable = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 12f * density
+            setColor(if (site.isPrivateVault) Color.parseColor("#28191E") else Color.parseColor("#252830"))
+            setStroke(
+                (1 * density).toInt(),
+                if (site.isPrivateVault) Color.parseColor("#FF5252") else Color.parseColor("#383E4C")
+            )
+        }
+
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = bgDrawable
+            isClickable = true
+            isFocusable = true
+            setPadding((12 * density).toInt(), (10 * density).toInt(), (12 * density).toInt(), (10 * density).toInt())
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (isLeftColumn) {
+                    marginEnd = (4 * density).toInt()
+                } else {
+                    marginStart = (4 * density).toInt()
+                }
+            }
+
+            val titleView = TextView(context).apply {
+                text = if (site.isPrivateVault) "🔞 ${site.title}" else "🌐 ${site.title}"
+                setTextColor(Color.parseColor("#F0F2F5"))
+                textSize = 13.5f
+                typeface = Typeface.DEFAULT_BOLD
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+
+            val hostView = TextView(context).apply {
+                val shortHost = site.url.substringAfter("://").substringBefore("/").removePrefix("www.")
+                text = "${site.badgeText} • $shortHost"
+                setTextColor(if (site.isPrivateVault) Color.parseColor("#FF8A80") else Color.parseColor("#00E5FF"))
+                textSize = 10.5f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, (3 * density).toInt(), 0, 0)
+            }
+
+            addView(titleView)
+            addView(hostView)
+
+            setOnClickListener {
+                launchPortalSiteWithTranslator(site)
+            }
+
+            setOnLongClickListener {
+                if (site.isBuiltIn) {
+                    Toast.makeText(context, "موقع أساسي مدمج (${site.url})", Toast.LENGTH_SHORT).show()
+                } else {
+                    AlertDialog.Builder(context)
+                        .setTitle("حذف الموقع")
+                        .setMessage("هل تريد حذف '${site.title}' من القائمة؟")
+                        .setPositiveButton("حذف") { _, _ ->
+                            val targetPrefs = if (site.isPrivateVault) {
+                                SecurePreferences.getEncryptedPrefs(context) ?: prefs
+                            } else {
+                                prefs
+                            }
+                            QuickPortalManager.removeCustomSite(targetPrefs, site.id, site.isPrivateVault)
+                            refreshPortalSitesUi()
+                            Toast.makeText(context, "تم حذف الموقع", Toast.LENGTH_SHORT).show()
+                        }
+                        .setNegativeButton("إلغاء", null)
+                        .show()
+                }
+                true
+            }
+        }
+    }
+
+    /**
+     * Dialog to add a single site OR bulk-paste multiple URLs (e.g. user's favorite +18 manhwa sites)
+     * with 1-click clipboard paste.
+     */
+    private fun showAddPortalSiteDialog(defaultPrivate: Boolean) {
+        val density = resources.displayMetrics.density
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((20 * density).toInt(), (12 * density).toInt(), (20 * density).toInt(), (4 * density).toInt())
+        }
+
+        val etTitle = EditText(this).apply {
+            hint = "اسم الموقع (اختياري - يُستنتج تلقائياً من الرابط)"
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+
+        val etUrl = EditText(this).apply {
+            hint = "الرابط (أو الصق عدة روابط كل رابط في سطر)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            minLines = 2
+            maxLines = 5
+        }
+
+        val btnPasteClipboard = android.widget.Button(this).apply {
+            text = "📋 لصق الرابط من الحافظة (Paste)"
+            setOnClickListener {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
+                if (!clipText.isNullOrEmpty()) {
+                    etUrl.setText(clipText)
+                } else {
+                    Toast.makeText(context, "الحافظة فارغة", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
+        val cbMangaMode = CheckBox(this).apply {
+            text = "فتح بنمط المانجا والمانهوا (Manga Mode)"
+            isChecked = true
+        }
+
+        val cbPrivateVault = CheckBox(this).apply {
+            text = "🔒 حفظ في الخزنة الخاصة المشفرة (+18 / خاص)"
+            isChecked = defaultPrivate
+        }
+
+        container.addView(etTitle)
+        container.addView(etUrl)
+        container.addView(btnPasteClipboard)
+        container.addView(cbMangaMode)
+        container.addView(cbPrivateVault)
+
+        AlertDialog.Builder(this)
+            .setTitle("إضافة موقع أو مجموعة روابط")
+            .setView(container)
+            .setPositiveButton("حفظ") { _, _ ->
+                val rawTitle = etTitle.text?.toString()?.trim().orEmpty()
+                val rawUrlText = etUrl.text?.toString()?.trim().orEmpty()
+                val mode = if (cbMangaMode.isChecked) "manga" else "novel"
+                val isPrivate = cbPrivateVault.isChecked
+
+                if (rawUrlText.isEmpty()) {
+                    Toast.makeText(this, "الرجاء إدخال رابط صحيح", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+
+                val targetPrefs = if (isPrivate) {
+                    SecurePreferences.getEncryptedPrefs(this) ?: prefs
+                } else {
+                    prefs
+                }
+
+                val lines = rawUrlText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                if (lines.size > 1) {
+                    val count = QuickPortalManager.importBatchLinks(targetPrefs, rawUrlText, mode, isPrivate)
+                    if (count > 0) {
+                        isViewingPrivateVault = isPrivate
+                        refreshPortalSitesUi()
+                        Toast.makeText(this, "تم استيراد $count موقع بنجاح ✓", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(this, "لم يتم العثور على روابط صالحة", Toast.LENGTH_SHORT).show()
+                    }
+                } else {
+                    val added = QuickPortalManager.addCustomSite(
+                        targetPrefs = targetPrefs,
+                        title = rawTitle,
+                        rawUrl = rawUrlText,
+                        readingMode = mode,
+                        isPrivateVault = isPrivate
+                    )
+                    if (added != null) {
+                        isViewingPrivateVault = isPrivate
+                        refreshPortalSitesUi()
+                        Toast.makeText(this, "تمت إضافة ${added.title} ✓", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(this, "صيغة الرابط غير صالحة", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    /**
+     * Automatically switches Manga/Novel mode to match the site, ensures the floating translator
+     * service is running (prompting for MediaProjection if not active yet), and opens the URL
+     * directly in Brave Browser (or system default browser if Brave is not installed).
+     */
+    private fun launchPortalSiteWithTranslator(site: PortalSite) {
+        // 1. Sync reading mode to the site's preferred mode (Manga vs Novel)
+        if (site.readingMode == "manga") {
+            binding.rbModeManga.isChecked = true
+        } else {
+            binding.rbModeNovel.isChecked = true
+        }
+        prefs.edit().putString("pref_reading_mode", site.readingMode).apply()
+        ScreenCaptureService.instance?.updateReadingMode(site.readingMode)
+
+        // 2. Save in Last Visited (only for non-private sites so private vault stays incognito!)
+        if (!site.isPrivateVault) {
+            QuickPortalManager.recordLastVisited(prefs, site.title, site.url, site.readingMode)
+        }
+
+        // 3. If translator service is already active, open browser immediately!
+        if (ScreenCaptureService.instance != null) {
+            openSiteInPreferredBrowser(site)
+            return
+        }
+
+        // 4. Otherwise, start translator service first and auto-launch the site right after consent
+        if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "الرجاء منح إذن النافذة العائمة أولاً لتشغيل المترجم فوق المتصفح", Toast.LENGTH_LONG).show()
+            binding.btnGrantOverlay.performClick()
+            return
+        }
+
+        pendingPortalSiteToLaunch = site
+        checkAndStartService()
+    }
+
+    private fun openSiteInPreferredBrowser(site: PortalSite) {
+        val uri = Uri.parse(site.url)
+        val bravePackages = listOf(
+            "com.brave.browser",
+            "com.brave.browser_beta",
+            "com.brave.browser_nightly"
+        )
+
+        for (pkg in bravePackages) {
+            try {
+                val braveIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                    setPackage(pkg)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (braveIntent.resolveActivity(packageManager) != null) {
+                    startActivity(braveIntent)
+                    Toast.makeText(this, "⚡ تم فتح ${site.title} في متصفح Brave مع تفعيل المترجم", Toast.LENGTH_SHORT).show()
+                    return
+                }
+            } catch (_: Exception) {}
+        }
+
+        // Fallback to system default browser
+        try {
+            val defaultIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(defaultIntent)
+            Toast.makeText(this, "⚡ جاري فتح ${site.title} مع تفعيل المترجم", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "تعذر فتح الرابط: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun updatePermissionStatuses() {
+        val hasOverlay = Settings.canDrawOverlays(this)
+        val hasAccessibility = isAccessibilityServiceRunning()
+
+        if (hasOverlay) {
+            binding.tvOverlayStatus.text = "✓ Floating Window (Overlay): Active"
+            binding.tvOverlayStatus.setTextColor(Color.parseColor("#00E676"))
+            binding.btnGrantOverlay.isEnabled = false
+            binding.btnGrantOverlay.text = "Active"
+        } else {
+            binding.tvOverlayStatus.text = "✗ Floating Window (Overlay): Missing"
+            binding.tvOverlayStatus.setTextColor(Color.parseColor("#FF5252"))
+            binding.btnGrantOverlay.isEnabled = true
+            binding.btnGrantOverlay.text = "Grant"
+        }
+
+        if (hasAccessibility) {
+            binding.tvAccessibilityStatus.text = "✓ Scroll Detector Service: Active"
+            binding.tvAccessibilityStatus.setTextColor(Color.parseColor("#00E676"))
+            binding.btnGrantAccessibility.isEnabled = false
+            binding.btnGrantAccessibility.text = "Active"
+        } else {
+            binding.tvAccessibilityStatus.text = "• Scroll Detector Service: Inactive"
+            binding.tvAccessibilityStatus.setTextColor(Color.parseColor("#9DA5B4"))
+            binding.btnGrantAccessibility.isEnabled = true
+            binding.btnGrantAccessibility.text = "Enable"
+        }
+    }
+
+    private fun isAccessibilityServiceRunning(): Boolean {
+        val am = getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
+        val runningServices = am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+        for (service in runningServices) {
+            if (service.resolveInfo.serviceInfo.packageName == packageName) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun updateServiceButtonState() {
+        if (ScreenCaptureService.instance != null) {
+            binding.btnToggleService.text = getString(R.string.btn_stop_service)
+            binding.btnToggleService.setBackgroundColor(Color.parseColor("#FF5252"))
+        } else {
+            binding.btnToggleService.text = getString(R.string.btn_start_service)
+            binding.btnToggleService.setBackgroundColor(Color.parseColor("#00E676"))
+        }
+    }
+
+    private fun checkAndStartService() {
+        if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "Please grant Overlay permission first", Toast.LENGTH_SHORT).show()
+            binding.btnGrantOverlay.performClick()
+            return
+        }
+
+        val mpManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        val captureIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            mpManager.createScreenCaptureIntent(
+                android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay()
+            )
+        } else {
+            mpManager.createScreenCaptureIntent()
+        }
+        mediaProjectionLauncher.launch(captureIntent)
+    }
+
+    private fun startScreenCaptureService(resultCode: Int, data: Intent) {
+        val langCode = resolveSelectedLanguageCode()
+        val topZone = binding.sliderTopZone.value.toInt()
+        val fontSize = binding.sliderFontSize.value
+        val readingMode = if (binding.rbModeManga.isChecked) "manga" else "novel"
+
+        val serviceIntent = Intent(this, ScreenCaptureService::class.java).apply {
+            action = ScreenCaptureService.ACTION_START
+            putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, resultCode)
+            putExtra(ScreenCaptureService.EXTRA_DATA, data)
+            putExtra(ScreenCaptureService.EXTRA_TOP_DEAD_ZONE, topZone)
+            putExtra(ScreenCaptureService.EXTRA_BOTTOM_DEAD_ZONE, 7)
+            putExtra(ScreenCaptureService.EXTRA_LANG, langCode)
+            putExtra(ScreenCaptureService.EXTRA_FONT_SIZE, fontSize)
+            putExtra(ScreenCaptureService.EXTRA_READING_MODE, readingMode)
+        }
+
+        startForegroundService(serviceIntent)
+
+        Toast.makeText(this, "تم تشغيل المترجم! يمكنك الآن فتح تطبيق المانجا واستخدام الزر العائم للترجمة", Toast.LENGTH_LONG).show()
+
+        binding.root.postDelayed({
+            updateServiceButtonState()
+        }, 500)
+    }
+
+    private fun stopScreenCaptureService() {
+        val serviceIntent = Intent(this, ScreenCaptureService::class.java).apply {
+            action = ScreenCaptureService.ACTION_STOP
+        }
+        startService(serviceIntent)
+
+        binding.root.postDelayed({
+            updateServiceButtonState()
+        }, 300)
+    }
+}

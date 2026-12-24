@@ -1,0 +1,273 @@
+package com.raad.mangatranslator.service
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.Context
+import android.graphics.Rect
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+import android.view.View
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+
+class ScrollAccessibilityService : AccessibilityService() {
+
+    companion object {
+        private const val TAG = "ScrollAccessibility"
+        private const val SCROLL_SETTLE_DELAY_MS = 160L
+        private const val WINDOW_STATE_SETTLE_DELAY_MS = 280L
+        private const val CONTENT_CHANGE_DEBOUNCE_MS = 380L
+
+        @Volatile
+        var isServiceRunning = false
+            private set
+
+        @Volatile
+        var instance: ScrollAccessibilityService? = null
+            private set
+
+        /**
+         * Pure, unit-testable filter for Accessibility content change events.
+         * Uses explicit left/top/right/bottom coordinates so it works identically on device
+         * and in JVM unit tests (where android.graphics.Rect methods are stubs).
+         */
+        fun isRelevantContentChange(
+            packageName: String,
+            selfPackageName: String,
+            contentChangeTypes: Int,
+            viewIdResourceName: String?,
+            className: String?,
+            contentDescription: String?,
+            boundsLeft: Int = 0,
+            boundsTop: Int = 0,
+            boundsRight: Int = 0,
+            boundsBottom: Int = 0,
+            screenWidth: Int,
+            screenHeight: Int,
+            topDeadZonePercent: Int = 14,
+            bottomDeadZonePercent: Int = 7
+        ): Boolean {
+            if (packageName.isEmpty() || packageName == selfPackageName) return false
+            if (packageName == "com.android.systemui" || packageName.contains("inputmethod", ignoreCase = true)) {
+                return false
+            }
+
+            // Content change type mask (CONTENT_CHANGE_TYPE_PANE_TITLE = 8, CONTENT_CHANGE_TYPE_TEXT = 2, CONTENT_CHANGE_TYPE_SUBTREE = 1)
+            val relevantTypes = AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT or
+                AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE or
+                8
+            if ((contentChangeTypes and relevantTypes) == 0) return false
+
+            val cls = className.orEmpty().lowercase()
+            if (cls.contains("progressbar") || cls.contains("seekbar")) {
+                return false
+            }
+
+            val id = viewIdResourceName.orEmpty().lowercase()
+            if (id.isNotEmpty()) {
+                val ignoredIdTokens = listOf(
+                    "url_bar", "location_bar", "toolbar", "omnibox", "progress",
+                    "status_bar", "navigation_bar", "tab_switcher", "ad_view",
+                    "ad_container", "adview", "banner_ad", "google_ads"
+                )
+                if (ignoredIdTokens.any { id.contains(it) }) return false
+            }
+
+            val desc = contentDescription.orEmpty().lowercase()
+            if (desc == "advertisement" || desc == "sponsored" || desc == "adchoices" || desc == "إعلان") {
+                return false
+            }
+
+            val bWidth = boundsRight - boundsLeft
+            val bHeight = boundsBottom - boundsTop
+            if (bWidth > 0 && bHeight > 0 && screenHeight > 0) {
+                val topLimit = screenHeight * (topDeadZonePercent.coerceIn(0, 40) / 100f)
+                val bottomLimit = screenHeight * (1f - (bottomDeadZonePercent.coerceIn(0, 30) / 100f))
+                if (boundsBottom <= topLimit || boundsTop >= bottomLimit) {
+                    return false
+                }
+                // Filter tiny status/ticker badges (< 12px tall) that constantly pulse in web pages
+                if (bHeight in 1..11 && bWidth < screenWidth * 0.25f) {
+                    return false
+                }
+            }
+
+            return true
+        }
+    }
+
+    private val handler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var isScrolling = false
+    private var lastContentChangeTime = 0L
+
+    private val scrollStopRunnable = Runnable {
+        isScrolling = false
+        ScreenCaptureService.instance?.onScrollStopped()
+    }
+
+    private val contentChangeRunnable = Runnable {
+        if (!isScrolling) {
+            lastContentChangeTime = SystemClock.uptimeMillis()
+            ScreenCaptureService.instance?.onContentChanged(clearOverlay = false)
+        }
+    }
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+        isServiceRunning = true
+
+        val info = AccessibilityServiceInfo().apply {
+            eventTypes = AccessibilityEvent.TYPE_VIEW_SCROLLED or
+                AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
+                AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+            feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
+            notificationTimeout = 40
+            flags = AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
+                AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        }
+        serviceInfo = info
+        ScreenCaptureService.instance?.onAccessibilityServiceConnected(this)
+        Log.i(TAG, "ScrollAccessibilityService connected and ready.")
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event == null) return
+
+        // Prevent self-triggering from our own overlay windows
+        val pkg = event.packageName?.toString() ?: ""
+        if (pkg.isEmpty() || pkg == packageName) return
+
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
+                if (!isScrolling) {
+                    isScrolling = true
+                    ScreenCaptureService.instance?.onScrollStarted()
+                }
+                handler.removeCallbacks(scrollStopRunnable)
+                handler.removeCallbacks(contentChangeRunnable)
+                // 160ms after scrolling settles, trigger clean translation update
+                handler.postDelayed(scrollStopRunnable, SCROLL_SETTLE_DELAY_MS)
+            }
+
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                // Page turn, tab switch, chapter navigation
+                if (isScrolling) return
+                ScreenCaptureService.instance?.invalidateContent(clearOverlay = true)
+                handler.removeCallbacks(contentChangeRunnable)
+                handler.postDelayed(contentChangeRunnable, WINDOW_STATE_SETTLE_DELAY_MS)
+            }
+
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                if (isScrolling) return
+
+                val svc = ScreenCaptureService.instance
+                val topDeadZone = svc?.getTopDeadZonePercent() ?: 14
+                val bottomDeadZone = svc?.getBottomDeadZonePercent() ?: 7
+                val dm = resources.displayMetrics
+
+                var viewId: String? = null
+                var bLeft = 0
+                var bTop = 0
+                var bRight = 0
+                var bBottom = 0
+                val source = event.source
+                if (source != null) {
+                    try {
+                        viewId = source.viewIdResourceName
+                        val b = Rect()
+                        source.getBoundsInScreen(b)
+                        bLeft = b.left
+                        bTop = b.top
+                        bRight = b.right
+                        bBottom = b.bottom
+                    } finally {
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                            @Suppress("DEPRECATION")
+                            source.recycle()
+                        }
+                    }
+                }
+
+                val isRelevant = isRelevantContentChange(
+                    packageName = pkg,
+                    selfPackageName = packageName,
+                    contentChangeTypes = event.contentChangeTypes,
+                    viewIdResourceName = viewId,
+                    className = event.className?.toString(),
+                    contentDescription = event.contentDescription?.toString(),
+                    boundsLeft = bLeft,
+                    boundsTop = bTop,
+                    boundsRight = bRight,
+                    boundsBottom = bBottom,
+                    screenWidth = dm.widthPixels,
+                    screenHeight = dm.heightPixels,
+                    topDeadZonePercent = topDeadZone,
+                    bottomDeadZonePercent = bottomDeadZone
+                )
+                if (!isRelevant) return
+
+                // Debounce in-page content changes: do NOT cancel an in-flight OCR/translation job
+                // on every noisy DOM mutation; let `contentChangeRunnable` invalidate and capture
+                // once the page settles for 380ms.
+                handler.removeCallbacks(contentChangeRunnable)
+                handler.postDelayed(contentChangeRunnable, CONTENT_CHANGE_DEBOUNCE_MS)
+            }
+            else -> Unit
+        }
+    }
+
+    fun isCurrentlyScrolling(): Boolean = isScrolling
+
+    fun attachAccessibilityOverlay(view: View, params: WindowManager.LayoutParams): Boolean {
+        return try {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            wm.addView(view, params)
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to attach view via TYPE_ACCESSIBILITY_OVERLAY", e)
+            false
+        }
+    }
+
+    fun removeAccessibilityOverlay(view: View): Boolean {
+        return try {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            wm.removeView(view)
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to remove view via TYPE_ACCESSIBILITY_OVERLAY", e)
+            false
+        }
+    }
+
+    override fun onInterrupt() {
+        handler.removeCallbacks(scrollStopRunnable)
+        handler.removeCallbacks(contentChangeRunnable)
+        if (isScrolling) {
+            isScrolling = false
+            ScreenCaptureService.instance?.onScrollStopped()
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        isServiceRunning = false
+        if (instance == this) {
+            instance = null
+        }
+        ScreenCaptureService.instance?.onAccessibilityServiceDisconnected()
+        handler.removeCallbacks(scrollStopRunnable)
+        handler.removeCallbacks(contentChangeRunnable)
+        if (isScrolling) {
+            isScrolling = false
+            ScreenCaptureService.instance?.onScrollStopped()
+        }
+        Log.i(TAG, "ScrollAccessibilityService destroyed.")
+    }
+}
