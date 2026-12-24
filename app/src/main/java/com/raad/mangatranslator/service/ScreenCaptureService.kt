@@ -51,6 +51,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.max
@@ -938,6 +939,26 @@ class ScreenCaptureService : Service() {
                 SecurePreferences.getGeminiApiKey(this@ScreenCaptureService).trim()
             }
             if (geminiKey.length >= 20 && geminiKey.all { it.code in 33..126 }) {
+                // In novel mode, try local OCR plus a single text-only Gemini request.
+                // Keep the original bitmap for Vision fallback if OCR or translation fails.
+                if (readingMode == "novel" && selectedLanguage == "en") {
+                    var pendingCopy: Bitmap? = null
+                    val ocrCopy = try {
+                        withContext(Dispatchers.Default) {
+                            croppedBitmap.copy(Bitmap.Config.ARGB_8888, false).also { pendingCopy = it }
+                        }
+                    } catch (e: CancellationException) {
+                        pendingCopy?.takeIf { !it.isRecycled }?.recycle()
+                        throw e
+                    } catch (e: Exception) {
+                        pendingCopy?.takeIf { !it.isRecycled }?.recycle()
+                        null
+                    }
+                    if (ocrCopy != null) {
+                        val fast = runLocalOcrAndTranslation(ocrCopy, safeTop, gen, signature, geminiKey)
+                        if (fast is PipelineResult.Success) return fast
+                    }
+                }
                 try {
                     val visionStartedAt = android.os.SystemClock.elapsedRealtime()
                     val geminiResults = try { translationEngine.translateWithGeminiVision(
@@ -1006,7 +1027,8 @@ class ScreenCaptureService : Service() {
         croppedBitmap: Bitmap,
         topCropPx: Int,
         gen: Long,
-        signature: FrameSignature
+        signature: FrameSignature,
+        geminiTextKey: String? = null
     ): PipelineResult {
         val ocrStartedAt = android.os.SystemClock.elapsedRealtime()
         val ocrResult = try { ocrEngine.recognizeText(
@@ -1025,6 +1047,7 @@ class ScreenCaptureService : Service() {
 
         return when (ocrResult) {
             is OcrResult.Empty -> {
+                if (geminiTextKey != null) return PipelineResult.NoTextOnPage
                 lastFrameSignature = signature
                 withContext(Dispatchers.Main) {
                     Toast.makeText(this@ScreenCaptureService, "لم يتم العثور على نصوص في الصفحة", Toast.LENGTH_SHORT).show()
@@ -1032,6 +1055,7 @@ class ScreenCaptureService : Service() {
                 PipelineResult.NoTextOnPage
             }
             is OcrResult.Failure -> {
+                if (geminiTextKey != null) return PipelineResult.TransientFailure(ocrResult.error)
                 Log.w(TAG, "OCR recognition error: ${ocrResult.error.message}")
                 withContext(Dispatchers.Main) {
                     Toast.makeText(this@ScreenCaptureService, "تعذر قراءة النص: ${ocrResult.error.message ?: "خطأ غير معروف"}", Toast.LENGTH_SHORT).show()
@@ -1042,7 +1066,14 @@ class ScreenCaptureService : Service() {
                 val candidates = ocrResult.candidates
                 val texts = candidates.map { it.text }
                 val translationStartedAt = android.os.SystemClock.elapsedRealtime()
-                val batchResult = try { translationEngine.translateBatchDetailed(texts, selectedLanguage, "ar") } finally {
+                val batchResult = try {
+                    if (geminiTextKey != null) {
+                        withTimeoutOrNull(5000L) {
+                            translationEngine.translateNovelWithGemini(texts, selectedLanguage, geminiTextKey)
+                        }
+                            ?: return PipelineResult.TransientFailure()
+                    } else translationEngine.translateBatchDetailed(texts, selectedLanguage, "ar")
+                } finally {
                     Log.i("MangaPopPerf", "gen=$gen stage=text_translation elapsed_ms=${android.os.SystemClock.elapsedRealtime() - translationStartedAt}")
                 }
 

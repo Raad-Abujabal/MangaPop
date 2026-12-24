@@ -84,7 +84,18 @@ class MainActivity : AppCompatActivity() {
         setupTopZoneSlider()
         setupGeminiInput()
         setupButtons()
-        setupQuickPortalHub()
+        setupNavigation()
+    }
+
+    private fun setupNavigation() {
+        binding.navHome.setOnClickListener {
+            binding.pageHome.visibility = View.VISIBLE
+            binding.pageSettings.visibility = View.GONE
+        }
+        binding.navSettings.setOnClickListener {
+            binding.pageHome.visibility = View.GONE
+            binding.pageSettings.visibility = View.VISIBLE
+        }
     }
 
     private fun resolveSelectedLanguageCode(): String {
@@ -144,7 +155,6 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         updatePermissionStatuses()
         updateServiceButtonState()
-        refreshPortalSitesUi()
     }
 
     private fun setupLanguageSpinner() {
@@ -631,11 +641,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateServiceButtonState() {
         if (ScreenCaptureService.instance != null) {
-            binding.btnToggleService.text = getString(R.string.btn_stop_service)
-            binding.btnToggleService.setBackgroundColor(Color.parseColor("#FF5252"))
+            binding.btnToggleService.text = "إيقاف المترجم العائم"
+            binding.tvHomeStatus.text = "خدمة الترجمة تعمل"
+            binding.btnToggleService.setBackgroundColor(Color.parseColor("#FF8A80"))
         } else {
-            binding.btnToggleService.text = getString(R.string.btn_start_service)
-            binding.btnToggleService.setBackgroundColor(Color.parseColor("#00E676"))
+            binding.btnToggleService.text = "تشغيل المترجم العائم"
+            binding.tvHomeStatus.text = "جاهز للتشغيل"
+            binding.btnToggleService.setBackgroundColor(Color.parseColor("#B392FF"))
         }
     }
 

@@ -18,6 +18,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".diagnostics"
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(

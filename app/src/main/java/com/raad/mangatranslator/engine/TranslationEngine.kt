@@ -309,6 +309,79 @@ class TranslationEngine(
         }
     }
 
+    /** Translate locally recognized novel paragraphs in one text-only Gemini request.
+     * Returns null on malformed or incomplete replies so the caller can use Vision.
+     */
+    suspend fun translateNovelWithGemini(
+        texts: List<String>, sourceLang: String, apiKey: String
+    ): TranslationBatchResult.FullSuccess? = withContext(Dispatchers.IO) {
+        if (apiKey.isBlank()) return@withContext null
+        if (texts.isEmpty()) return@withContext TranslationBatchResult.FullSuccess(emptyList())
+        val output = MutableList<String?>(texts.size) { null }
+        val missing = linkedMapOf<String, MutableList<Int>>()
+        for (i in texts.indices) {
+            val text = texts[i].trim()
+            if (text.isEmpty()) { output[i] = ""; continue }
+            val cached = getCachedTranslation(makeCacheKey(text, sourceLang, "ar", "gemini_text"))
+            if (cached != null) output[i] = cached
+            else missing.getOrPut(text) { mutableListOf() }.add(i)
+        }
+        if (missing.isNotEmpty()) {
+            val payload = JsonObject().apply {
+                add("contents", JsonArray().apply { add(JsonObject().apply {
+                    add("parts", JsonArray().apply { add(JsonObject().apply {
+                        addProperty("text", "Translate each item into fluent natural Arabic. Preserve order and meaning. Return only a JSON array of strings, with exactly one translation per input item. Input: " + gson.toJson(missing.keys.toList()))
+                    }) })
+                }) })
+                add("generationConfig", JsonObject().apply { addProperty("responseMimeType", "application/json") })
+            }
+            val request = Request.Builder()
+                .url("${geminiBaseUrl.trimEnd('/')}/v1beta/models/$geminiModel:generateContent")
+                .header("x-goog-api-key", apiKey.trim())
+                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            val translated = executeGeminiTextCall(request, missing.size) ?: return@withContext null
+            synchronized(cacheLock) {
+                for ((index, item) in missing.entries.withIndex()) {
+                    val value = translated[index]
+                    translationCache[makeCacheKey(item.key, sourceLang, "ar", "gemini_text")] = value
+                    item.value.forEach { output[it] = value }
+                }
+            }
+            savePersistentCacheSnapshot()
+        }
+        if (output.any { it == null }) return@withContext null
+        TranslationBatchResult.FullSuccess(output.map { it!! })
+    }
+
+    private suspend fun executeGeminiTextCall(request: Request, expectedCount: Int): List<String>? =
+        suspendCancellableCoroutine { continuation ->
+            val call = geminiClient.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) continuation.resume(null)
+                }
+                override fun onResponse(call: Call, response: Response) {
+                    response.use { res ->
+                        if (!continuation.isActive) return
+                        val result = try {
+                            if (!res.isSuccessful) null else {
+                                val root = JsonParser.parseString(res.body?.string() ?: "").asJsonObject
+                                val parts = root.getAsJsonArray("candidates")[0].asJsonObject
+                                    .getAsJsonObject("content").getAsJsonArray("parts")
+                                val raw = parts.mapNotNull { it.asJsonObject.get("text")?.asString }.joinToString("").trim()
+                                val array = JsonParser.parseString(raw).asJsonArray
+                                val values = array.map { if (it.isJsonPrimitive && it.asJsonPrimitive.isString) it.asString.trim() else "" }
+                                if (values.size == expectedCount && values.all { it.isNotEmpty() }) values else null
+                            }
+                        } catch (_: Exception) { null }
+                        if (continuation.isActive) continuation.resume(result)
+                    }
+                }
+            })
+        }
+
     suspend fun translateTextFree(
         text: String,
         sourceLang: String = "auto",

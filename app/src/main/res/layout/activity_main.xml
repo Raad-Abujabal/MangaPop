@@ -1,463 +1,118 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:app="http://schemas.android.com/apk/res-auto"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:background="@color/bg_dark"
-    android:fillViewport="true">
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:background="@color/bg_dark"><FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"><ScrollView android:id="@+id/pageHome" android:layout_width="match_parent" android:layout_height="match_parent" android:fillViewport="true"><LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="24dp" android:gravity="center_horizontal" android:paddingTop="30dp"><ImageView android:layout_width="84dp" android:layout_height="84dp" android:src="@drawable/mangapop_book" android:contentDescription="شعار مانجا بوب" /><TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="مانجا بوب" android:textSize="27sp" android:textStyle="bold" android:textColor="@color/text_primary" /><TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="نسخة تجريبية مستقلة" android:textSize="14sp" android:textColor="@color/primary_accent" android:layout_marginTop="4dp" /><TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="مترجم شاشات المانجا والروايات" android:gravity="center" android:textSize="14sp" android:textColor="@color/text_secondary" android:layout_marginTop="16dp" /><TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="نمط القراءة" android:gravity="end" android:textSize="15sp" android:textStyle="bold" android:textColor="@color/text_primary" android:layout_marginTop="30dp" /><RadioGroup android:id="@+id/rgReadingMode" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:orientation="horizontal">
 
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:padding="20dp">
+                    <RadioButton android:id="@+id/rbModeNovel" android:layout_width="0dp" android:layout_height="52dp" android:checked="true" android:buttonTint="@color/primary_accent" android:text="رواية" android:textColor="@color/text_primary" android:textSize="13.5sp" android:textStyle="bold" android:layout_weight="1" android:gravity="center" />
 
-        <!-- Header -->
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="🎌 MangaPop v1.8.0 (مترجم وبوابة المانجا)"
-            android:textColor="@color/primary_accent"
-            android:textSize="22sp"
-            android:textStyle="bold" />
+                    <RadioButton android:id="@+id/rbModeManga" android:layout_width="0dp" android:layout_height="52dp" android:buttonTint="@color/primary_accent" android:text="صفحات" android:textColor="@color/text_primary" android:textSize="13.5sp" android:textStyle="bold" android:layout_weight="1" android:gravity="center" />
 
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:text="ترجمة فورية حرة فوق أي موقع + بوابة دخول مباشر للمواقع وخزنة خاصة مشفرة"
-            android:textColor="@color/text_secondary"
-            android:textSize="12.5sp" />
+                    </RadioGroup>
 
-        <!-- Big Start / Stop Button - Front and Center -->
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnToggleService"
-            android:layout_width="match_parent"
-            android:layout_height="60dp"
-            android:layout_marginTop="16dp"
-            android:layout_marginBottom="4dp"
-            android:text="@string/btn_start_service"
-            android:textColor="@color/bg_dark"
-            android:textSize="17sp"
-            android:textStyle="bold"
-            app:backgroundTint="@color/accent_green"
-            app:cornerRadius="16dp"
-            app:elevation="4dp" />
+                <TextView android:id="@+id/tvHomeStatus" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="جاهز للتشغيل" android:gravity="center" android:textColor="@color/text_secondary" android:layout_marginTop="24dp" /><com.google.android.material.button.MaterialButton android:id="@+id/btnToggleService" android:layout_width="match_parent" android:layout_height="60dp" android:layout_marginTop="14dp" android:layout_marginBottom="4dp" android:text="@string/btn_start_service" android:textColor="@color/bg_dark" android:textSize="17sp" android:textStyle="bold" app:backgroundTint="@color/primary_accent" app:cornerRadius="16dp" app:elevation="4dp" />
 
-        <!-- NEW: Quick-Launch Portal & Private Vault Card -->
-        <com.google.android.material.card.MaterialCardView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            app:cardBackgroundColor="@color/card_dark"
-            app:cardCornerRadius="16dp"
-            app:cardElevation="0dp"
-            app:strokeColor="@color/primary_accent"
-            app:strokeWidth="1dp">
+        
+        </LinearLayout></ScrollView><ScrollView android:id="@+id/pageSettings" android:layout_width="match_parent" android:layout_height="match_parent" android:fillViewport="true" android:visibility="gone"><LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="24dp"><TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="الإعدادات" android:gravity="end" android:textColor="@color/text_primary" android:textStyle="bold" android:textSize="24sp" /><com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp" app:cardBackgroundColor="@color/card_dark" app:cardCornerRadius="16dp" app:cardElevation="0dp" app:strokeColor="@color/card_stroke" app:strokeWidth="1dp">
 
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:padding="16dp">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="16dp">
 
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="System Permissions" android:textColor="@color/text_primary" android:textSize="15sp" android:textStyle="bold" />
 
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="🚀 بوابة الدخول المباشر (Quick Portal)"
-                        android:textColor="@color/primary_accent"
-                        android:textSize="15sp"
-                        android:textStyle="bold" />
+                
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:gravity="center_vertical" android:orientation="horizontal">
 
-                    <Button
-                        android:id="@+id/btnResumeLastSite"
-                        style="@style/Widget.Material3.Button.TonalButton"
-                        android:layout_width="wrap_content"
-                        android:layout_height="34dp"
-                        android:paddingHorizontal="10dp"
-                        android:text="⏮ متابعة آخر موقع"
-                        android:textSize="11sp"
-                        android:visibility="gone" />
+                    <TextView android:id="@+id/tvOverlayStatus" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="• Floating Window (Overlay)" android:textColor="@color/text_secondary" android:textSize="13sp" />
+
+                    <Button android:id="@+id/btnGrantOverlay" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="wrap_content" android:layout_height="36dp" android:paddingHorizontal="12dp" android:text="Grant" android:textSize="12sp" />
                 </LinearLayout>
 
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="اضغط على أي موقع لتشغيل المترجم العائم تلقائياً وفتحه مباشرة في متصفح Brave (مع مانع الإعلانات). اضغط مطولاً لحذف أي موقع مضاف."
-                    android:textColor="@color/text_secondary"
-                    android:textSize="11.5sp" />
+                
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:gravity="center_vertical" android:orientation="horizontal">
 
-                <!-- Public vs Private (+18) Vault Tabs + Add Buttons -->
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
+                    <TextView android:id="@+id/tvAccessibilityStatus" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="• Scroll Detector Service" android:textColor="@color/text_secondary" android:textSize="13sp" />
 
-                    <Button
-                        android:id="@+id/btnTabPublicSites"
-                        style="@style/Widget.Material3.Button.TonalButton"
-                        android:layout_width="0dp"
-                        android:layout_height="38dp"
-                        android:layout_weight="1"
-                        android:text="🌐 المواقع العامة"
-                        android:textSize="11.5sp"
-                        android:textStyle="bold" />
-
-                    <Button
-                        android:id="@+id/btnTabPrivateVault"
-                        style="@style/Widget.Material3.Button.TonalButton"
-                        android:layout_width="0dp"
-                        android:layout_height="38dp"
-                        android:layout_marginStart="6dp"
-                        android:layout_weight="1"
-                        android:text="🔒 الخزنة الخاصة (+18)"
-                        android:textSize="11.5sp"
-                        android:textStyle="bold" />
-
-                    <Button
-                        android:id="@+id/btnAddPortalSite"
-                        style="@style/Widget.Material3.Button.TonalButton"
-                        android:layout_width="wrap_content"
-                        android:layout_height="38dp"
-                        android:layout_marginStart="6dp"
-                        android:paddingHorizontal="12dp"
-                        android:text="➕ إضافة"
-                        android:textSize="11.5sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
-
-                <!-- Dynamic Grid/List Container for Portal Site Buttons -->
-                <LinearLayout
-                    android:id="@+id/portalSitesContainer"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:orientation="vertical" />
-
-            </LinearLayout>
-        </com.google.android.material.card.MaterialCardView>
-
-        <!-- Permissions Card -->
-        <com.google.android.material.card.MaterialCardView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            app:cardBackgroundColor="@color/card_dark"
-            app:cardCornerRadius="16dp"
-            app:cardElevation="0dp"
-            app:strokeColor="@color/card_stroke"
-            app:strokeWidth="1dp">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:padding="16dp">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="System Permissions"
-                    android:textColor="@color/text_primary"
-                    android:textSize="15sp"
-                    android:textStyle="bold" />
-
-                <!-- Overlay Status -->
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:id="@+id/tvOverlayStatus"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="• Floating Window (Overlay)"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="13sp" />
-
-                    <Button
-                        android:id="@+id/btnGrantOverlay"
-                        style="@style/Widget.Material3.Button.TonalButton"
-                        android:layout_width="wrap_content"
-                        android:layout_height="36dp"
-                        android:paddingHorizontal="12dp"
-                        android:text="Grant"
-                        android:textSize="12sp" />
-                </LinearLayout>
-
-                <!-- Accessibility Status -->
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:id="@+id/tvAccessibilityStatus"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="• Scroll Detector Service"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="13sp" />
-
-                    <Button
-                        android:id="@+id/btnGrantAccessibility"
-                        style="@style/Widget.Material3.Button.TonalButton"
-                        android:layout_width="wrap_content"
-                        android:layout_height="36dp"
-                        android:paddingHorizontal="12dp"
-                        android:text="Enable"
-                        android:textSize="12sp" />
+                    <Button android:id="@+id/btnGrantAccessibility" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="wrap_content" android:layout_height="36dp" android:paddingHorizontal="12dp" android:text="Enable" android:textSize="12sp" />
                 </LinearLayout>
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- Translation Settings Card -->
-        <com.google.android.material.card.MaterialCardView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            app:cardBackgroundColor="@color/card_dark"
-            app:cardCornerRadius="16dp"
-            app:cardElevation="0dp"
-            app:strokeColor="@color/card_stroke"
-            app:strokeWidth="1dp">
+        
+        <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp" app:cardBackgroundColor="@color/card_dark" app:cardCornerRadius="16dp" app:cardElevation="0dp" app:strokeColor="@color/card_stroke" app:strokeWidth="1dp">
 
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:padding="16dp">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="16dp">
 
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Translation Settings"
-                    android:textColor="@color/text_primary"
-                    android:textSize="15sp"
-                    android:textStyle="bold" />
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Translation Settings" android:textColor="@color/text_primary" android:textSize="15sp" android:textStyle="bold" />
 
-                <!-- Reading Mode Selector (Novel vs Manga) -->
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:text="نمط القراءة (Reading Mode):"
-                    android:textColor="@color/primary_accent"
-                    android:textSize="13.5sp"
-                    android:textStyle="bold" />
+                
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:text="نمط القراءة (Reading Mode):" android:textColor="@color/primary_accent" android:textSize="13.5sp" android:textStyle="bold" />
 
-                <RadioGroup
-                    android:id="@+id/rgReadingMode"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:orientation="vertical">
+                <View android:layout_width="match_parent" android:layout_height="1dp" android:layout_marginVertical="12dp" android:background="@color/card_stroke" />
 
-                    <RadioButton
-                        android:id="@+id/rbModeNovel"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:checked="true"
-                        android:buttonTint="@color/primary_accent"
-                        android:text="📖 روايات ومقالات (Novel &amp; Web Mode)"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13.5sp"
-                        android:textStyle="bold" />
+                
+                <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/switchAutoDetectLang" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:text="Auto-Detect Language (كشف تلقائي)" android:textColor="@color/text_primary" android:textSize="14sp" android:textStyle="bold" />
 
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="32dp"
-                        android:layout_marginBottom="6dp"
-                        android:text="دمج أسطر الفقرة كاملة، دقة نصية 100%، خط بمحاذاة اليمين لكتاب عربي طبيعي."
-                        android:textColor="@color/text_secondary"
-                        android:textSize="11sp" />
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="موصى به للروايات والمحتوى الإنجليزي/اللاتيني. للمانجا الآسيوية، يُنصح باختيار اللغة يدوياً أدناه (اليابانية/الكورية/الصينية) للحصول على أفضل دقة." android:textColor="@color/text_secondary" android:textSize="11.5sp" />
 
-                    <RadioButton
-                        android:id="@+id/rbModeManga"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:buttonTint="@color/primary_accent"
-                        android:text="💬 مانجا ومانهوا (Manga Mode)"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13.5sp"
-                        android:textStyle="bold" />
+                
+                <TextView android:id="@+id/tvSourceLangLabel" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:text="Manual Source Language:" android:textColor="@color/text_secondary" android:textSize="13sp" />
 
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="32dp"
-                        android:text="مخصص لفقاعات الحوار الدائرية والرسومات الكرتونية المصورة."
-                        android:textColor="@color/text_secondary"
-                        android:textSize="11sp" />
-                </RadioGroup>
+                <Spinner android:id="@+id/spinnerSourceLang" android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginTop="4dp" android:background="@drawable/abc_btn_default_mtrl_shape" android:backgroundTint="@color/card_stroke" />
 
-                <View
-                    android:layout_width="match_parent"
-                    android:layout_height="1dp"
-                    android:layout_marginVertical="12dp"
-                    android:background="@color/card_stroke" />
+                
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="14dp" android:gravity="center_vertical" android:orientation="horizontal">
 
-                <!-- Auto-Detect Language Switch (Optional in Settings) -->
-                <com.google.android.material.materialswitch.MaterialSwitch
-                    android:id="@+id/switchAutoDetectLang"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:text="Auto-Detect Language (كشف تلقائي)"
-                    android:textColor="@color/text_primary"
-                    android:textSize="14sp"
-                    android:textStyle="bold" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="حجم خط الترجمة (Font Size):" android:textColor="@color/text_primary" android:textSize="13.5sp" android:textStyle="bold" />
 
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="موصى به للروايات والمحتوى الإنجليزي/اللاتيني. للمانجا الآسيوية، يُنصح باختيار اللغة يدوياً أدناه (اليابانية/الكورية/الصينية) للحصول على أفضل دقة."
-                    android:textColor="@color/text_secondary"
-                    android:textSize="11.5sp" />
-
-                <!-- Source Language Spinner -->
-                <TextView
-                    android:id="@+id/tvSourceLangLabel"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:text="Manual Source Language:"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="13sp" />
-
-                <Spinner
-                    android:id="@+id/spinnerSourceLang"
-                    android:layout_width="match_parent"
-                    android:layout_height="48dp"
-                    android:layout_marginTop="4dp"
-                    android:background="@drawable/abc_btn_default_mtrl_shape"
-                    android:backgroundTint="@color/card_stroke" />
-
-                <!-- Translation Font Size Slider -->
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="14dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="حجم خط الترجمة (Font Size):"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13.5sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/tvFontSizeValue"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="15 sp"
-                        android:textColor="@color/accent_green"
-                        android:textSize="13.5sp"
-                        android:textStyle="bold" />
+                    <TextView android:id="@+id/tvFontSizeValue" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="15 sp" android:textColor="@color/accent_green" android:textSize="13.5sp" android:textStyle="bold" />
                 </LinearLayout>
 
-                <com.google.android.material.slider.Slider
-                    android:id="@+id/sliderFontSize"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:value="15.0"
-                    android:valueFrom="10.0"
-                    android:valueTo="24.0"
-                    android:stepSize="1.0"
-                    app:thumbColor="@color/accent_green"
-                    app:trackColorActive="@color/accent_green"
-                    app:trackColorInactive="@color/card_stroke" />
+                <com.google.android.material.slider.Slider android:id="@+id/sliderFontSize" android:layout_width="match_parent" android:layout_height="wrap_content" android:value="15.0" android:valueFrom="10.0" android:valueTo="24.0" android:stepSize="1.0" app:thumbColor="@color/accent_green" app:trackColorActive="@color/accent_green" app:trackColorInactive="@color/card_stroke" />
 
-                <!-- Top Dead-Zone Slider (Brave URL Bar) -->
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
+                
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:gravity="center_vertical" android:orientation="horizontal">
 
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="تجاهل أعلى الشاشة (شريط متصفح Brave):"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="12.5sp" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="تجاهل أعلى الشاشة (شريط متصفح Brave):" android:textColor="@color/text_secondary" android:textSize="12.5sp" />
 
-                    <TextView
-                        android:id="@+id/tvTopZoneValue"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="14%"
-                        android:textColor="@color/primary_accent"
-                        android:textSize="13sp"
-                        android:textStyle="bold" />
+                    <TextView android:id="@+id/tvTopZoneValue" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="14%" android:textColor="@color/primary_accent" android:textSize="13sp" android:textStyle="bold" />
                 </LinearLayout>
 
-                <com.google.android.material.slider.Slider
-                    android:id="@+id/sliderTopZone"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:value="14.0"
-                    android:valueFrom="0.0"
-                    android:valueTo="30.0"
-                    android:stepSize="1.0"
-                    app:thumbColor="@color/primary_accent"
-                    app:trackColorActive="@color/primary_accent"
-                    app:trackColorInactive="@color/card_stroke" />
+                <com.google.android.material.slider.Slider android:id="@+id/sliderTopZone" android:layout_width="match_parent" android:layout_height="wrap_content" android:value="14.0" android:valueFrom="0.0" android:valueTo="30.0" android:stepSize="1.0" app:thumbColor="@color/primary_accent" app:trackColorActive="@color/primary_accent" app:trackColorInactive="@color/card_stroke" />
 
-                <!-- Gemini API Key (Optional) -->
-                <com.google.android.material.textfield.TextInputLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:hint="Gemini 3.1 Flash-Lite API Key (Optional - Vision Mode)"
-                    app:boxBackgroundColor="@color/bg_dark"
-                    app:boxStrokeColor="@color/primary_accent"
-                    app:hintTextColor="@color/primary_accent">
+                
+                <com.google.android.material.textfield.TextInputLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:hint="Gemini 3.1 Flash-Lite API Key (Optional - Vision Mode)" app:boxBackgroundColor="@color/bg_dark" app:boxStrokeColor="@color/primary_accent" app:hintTextColor="@color/primary_accent">
 
-                    <com.google.android.material.textfield.TextInputEditText
-                        android:id="@+id/etGeminiKey"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:inputType="textPassword"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
+                    <com.google.android.material.textfield.TextInputEditText android:id="@+id/etGeminiKey" android:layout_width="match_parent" android:layout_height="wrap_content" android:inputType="textPassword" android:textColor="@color/text_primary" android:textSize="13sp" />
                 </com.google.android.material.textfield.TextInputLayout>
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- Feature Guide -->
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:lineSpacingExtra="5dp"
-            android:text="• بوابة الدخول المباشر: اضغط على أي موقع ليقوم التطبيق بتشغيل المترجم تلقائياً وفتح الموقع في Brave.\n• الخزنة الخاصة (+18): احفظ روابطك الخاصة أو الإباحية مشفّرة بالكامل عبر Android Keystore مع إمكانية إخفائها بضغطة زر.\n• لمس شفاف 100%: التمرير واللمس يمر بالكامل لمتصفح Brave دون أن يعلق في الترجمة."
-            android:textColor="@color/text_secondary"
-            android:textSize="12sp" />
+        
+        <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="14dp" app:cardBackgroundColor="@color/card_dark" app:cardCornerRadius="16dp" app:cardElevation="0dp" app:strokeColor="@color/primary_accent" app:strokeWidth="1dp" android:visibility="gone">
 
-    </LinearLayout>
-</ScrollView>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="16dp">
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
+
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="🚀 بوابة الدخول المباشر (Quick Portal)" android:textColor="@color/primary_accent" android:textSize="15sp" android:textStyle="bold" />
+
+                    <Button android:id="@+id/btnResumeLastSite" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="wrap_content" android:layout_height="34dp" android:paddingHorizontal="10dp" android:text="⏮ متابعة آخر موقع" android:textSize="11sp" android:visibility="gone" />
+                </LinearLayout>
+
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="اضغط على أي موقع لتشغيل المترجم العائم تلقائياً وفتحه مباشرة في متصفح Brave (مع مانع الإعلانات). اضغط مطولاً لحذف أي موقع مضاف." android:textColor="@color/text_secondary" android:textSize="11.5sp" />
+
+                
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:gravity="center_vertical" android:orientation="horizontal">
+
+                    <Button android:id="@+id/btnTabPublicSites" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="0dp" android:layout_height="38dp" android:layout_weight="1" android:text="🌐 المواقع العامة" android:textSize="11.5sp" android:textStyle="bold" />
+
+                    <Button android:id="@+id/btnTabPrivateVault" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="0dp" android:layout_height="38dp" android:layout_marginStart="6dp" android:layout_weight="1" android:text="🔒 الخزنة الخاصة (+18)" android:textSize="11.5sp" android:textStyle="bold" />
+
+                    <Button android:id="@+id/btnAddPortalSite" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="wrap_content" android:layout_height="38dp" android:layout_marginStart="6dp" android:paddingHorizontal="12dp" android:text="➕ إضافة" android:textSize="11.5sp" android:textStyle="bold" />
+                </LinearLayout>
+
+                
+                <LinearLayout android:id="@+id/portalSitesContainer" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:orientation="vertical" />
+
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        
+        </LinearLayout></ScrollView></FrameLayout><LinearLayout android:layout_width="match_parent" android:layout_height="64dp" android:orientation="horizontal" android:background="@color/card_dark"><TextView android:id="@+id/navSettings" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:text="⚙ الإعدادات" android:textSize="14sp" android:textStyle="bold" android:textColor="@color/text_primary" android:clickable="true" android:focusable="true" /><TextView android:id="@+id/navHome" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:text="⌂ الرئيسية" android:textSize="14sp" android:textStyle="bold" android:textColor="@color/text_primary" android:clickable="true" android:focusable="true" /></LinearLayout></LinearLayout>
