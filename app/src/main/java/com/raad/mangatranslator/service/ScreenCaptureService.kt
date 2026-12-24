@@ -824,10 +824,12 @@ class ScreenCaptureService : Service() {
             return PipelineResult.TransientFailure()
         }
 
+        val startedAt = android.os.SystemClock.elapsedRealtime()
         floatingPill?.setTranslating(true)
         try {
             return executePipelineInternal(gen)
         } finally {
+            Log.i("MangaPopPerf", "gen=$gen stage=pipeline elapsed_ms=${android.os.SystemClock.elapsedRealtime() - startedAt}")
             floatingPill?.setTranslating(false)
         }
     }
@@ -849,10 +851,12 @@ class ScreenCaptureService : Service() {
             drainStaleFrames(session.imageReader)
         }
 
+        val captureStartedAt = android.os.SystemClock.elapsedRealtime()
         val fullBitmap: Bitmap?
         try {
             fullBitmap = captureScreenBitmap(session.imageReader, snapW, snapH)
         } finally {
+            Log.i("MangaPopPerf", "gen=$gen stage=capture elapsed_ms=${android.os.SystemClock.elapsedRealtime() - captureStartedAt}")
             if (hasBubbles && coordinator.isActive.get() && !coordinator.isScrolling.get() && coordinator.isContentVisible.get()) {
                 ghostOverlay?.visibility = View.VISIBLE
             }
@@ -935,13 +939,16 @@ class ScreenCaptureService : Service() {
             }
             if (geminiKey.length >= 20 && geminiKey.all { it.code in 33..126 }) {
                 try {
-                    val geminiResults = translationEngine.translateWithGeminiVision(
+                    val visionStartedAt = android.os.SystemClock.elapsedRealtime()
+                    val geminiResults = try { translationEngine.translateWithGeminiVision(
                         croppedBitmap,
                         safeTop,
                         geminiKey,
                         readingMode,
                         bitmapLease = geminiLease
-                    )
+                    ) } finally {
+                        Log.i("MangaPopPerf", "gen=$gen stage=gemini_vision elapsed_ms=${android.os.SystemClock.elapsedRealtime() - visionStartedAt}")
+                    }
                     if (geminiResults != null && geminiResults.isNotEmpty()) {
                         // Enrich Gemini bounding boxes with local speech balloon cavity & color analysis
                         val enriched = withContext(Dispatchers.Default) {
@@ -1001,13 +1008,16 @@ class ScreenCaptureService : Service() {
         gen: Long,
         signature: FrameSignature
     ): PipelineResult {
-        val ocrResult = ocrEngine.recognizeText(
+        val ocrStartedAt = android.os.SystemClock.elapsedRealtime()
+        val ocrResult = try { ocrEngine.recognizeText(
             bitmap = croppedBitmap,
             language = selectedLanguage,
             topOffsetPx = topCropPx,
             readingMode = readingMode,
             recycleInputOnComplete = true
-        )
+        ) } finally {
+            Log.i("MangaPopPerf", "gen=$gen stage=local_ocr elapsed_ms=${android.os.SystemClock.elapsedRealtime() - ocrStartedAt}")
+        }
 
         if (gen != coordinator.currentGeneration.get()) {
             return PipelineResult.TransientFailure()
@@ -1031,7 +1041,10 @@ class ScreenCaptureService : Service() {
             is OcrResult.Success -> {
                 val candidates = ocrResult.candidates
                 val texts = candidates.map { it.text }
-                val batchResult = translationEngine.translateBatchDetailed(texts, selectedLanguage, "ar")
+                val translationStartedAt = android.os.SystemClock.elapsedRealtime()
+                val batchResult = try { translationEngine.translateBatchDetailed(texts, selectedLanguage, "ar") } finally {
+                    Log.i("MangaPopPerf", "gen=$gen stage=text_translation elapsed_ms=${android.os.SystemClock.elapsedRealtime() - translationStartedAt}")
+                }
 
                 if (gen != coordinator.currentGeneration.get()) {
                     return PipelineResult.TransientFailure()

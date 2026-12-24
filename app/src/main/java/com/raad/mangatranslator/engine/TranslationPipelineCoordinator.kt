@@ -206,6 +206,9 @@ class TranslationPipelineCoordinator(
                 // finishing during cancellation cleanup can never pass `gen == currentGeneration.get()`.
                 if (reason != "partial_retry" && reason != "pending_coalesced") {
                     currentGeneration.incrementAndGet()
+                    // Stop cancellable OCR/network work immediately; completion still owns
+                    // starting the coalesced replacement after native cleanup finishes.
+                    internalActiveJob?.cancel()
                 }
                 log("triggerCapture queued as pending (reason=$reason, gen=${currentGeneration.get()})")
                 return
@@ -236,7 +239,12 @@ class TranslationPipelineCoordinator(
                     if (gen == currentGeneration.get() && isActive.get() && !isScrolling.get() && renderVisible) {
                         when (result) {
                             is PipelineResult.Success -> {
-                                renderer.renderBubbles(result.bubbles)
+                                val renderStartedAt = android.os.SystemClock.elapsedRealtime()
+                                try {
+                                    renderer.renderBubbles(result.bubbles)
+                                } finally {
+                                    android.util.Log.i("MangaPopPerf", "gen=$gen stage=render_submit elapsed_ms=${android.os.SystemClock.elapsedRealtime() - renderStartedAt}")
+                                }
                                 synchronized(lock) {
                                     if (result.hasPartialFailures && retryCount < MAX_PARTIAL_RETRIES && gen == currentGeneration.get()) {
                                         retryCount++
