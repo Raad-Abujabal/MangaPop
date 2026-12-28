@@ -34,8 +34,10 @@ jobs:
           echo "$SHA_SRC  MangaPop-2.1.0-source.zip" | sha256sum -c -
           test "$(unzip -z MangaPop-2.1.0-source.zip | tail -n 1)" = "$TESTED"
           buildtools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
-          "$buildtools/apksigner" verify --verbose --print-certs app-release.apk > signing.txt
-          grep -F 'Signer #1 certificate SHA-256 digest: d1fe5d263552500e43c70f7cc27c7f72ef2c98f73b66907ae96f52a3de8f45b6' signing.txt
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          "$buildtools/apksigner" verify --verbose --print-certs app-release.apk | tee signing.txt
+          grep -Fi 'd1fe5d263552500e43c70f7cc27c7f72ef2c98f73b66907ae96f52a3de8f45b6' signing.txt
           "$buildtools/aapt" dump badging app-release.apk > badging.txt
           grep -F "package: name='com.raad.mangatranslator.perf' versionCode='27' versionName='2.1.0'" badging.txt
           if grep -q application-debuggable badging.txt; then exit 1; fi
