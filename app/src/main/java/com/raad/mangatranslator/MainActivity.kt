@@ -44,6 +44,41 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
 
+    // Activity and service lifecycle callbacks run on the main thread. Keep
+    // a count for multi-window / overlapping instances without retaining a View.
+    companion object {
+        private var started = 0
+        internal val isOnScreen get() = started > 0
+    }
+
+    private var launchNotice: Toast? = null
+
+    private fun showLaunchNotice(message: String, duration: Int) {
+        launchNotice?.cancel()
+        launchNotice = Toast.makeText(this, message, duration).also { it.show() }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (++started == 1) ScreenCaptureService.instance?.invalidateContent(clearOverlay = true)
+    }
+
+    override fun onPause() {
+        // A system Toast can outlive this Activity and become text on page one.
+        launchNotice?.cancel()
+        launchNotice = null
+        super.onPause()
+    }
+
+    override fun onStop() {
+        launchNotice?.cancel()
+        launchNotice = null
+        if (--started == 0 && !isChangingConfigurations) {
+            ScreenCaptureService.instance?.onReaderUncovered()
+        }
+        super.onStop()
+    }
+
     private lateinit var binding: ActivityMainBinding
 
     private val languages = listOf("Auto-Detect", "English", "Japanese", "Korean", "Chinese")
@@ -681,7 +716,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (braveIntent.resolveActivity(packageManager) != null) {
                     startActivity(braveIntent)
-                    Toast.makeText(this, "⚡ تم فتح ${site.title} في متصفح Brave مع تفعيل المترجم", Toast.LENGTH_SHORT).show()
+                    showLaunchNotice("⚡ تم فتح ${site.title} في متصفح Brave مع تفعيل المترجم", Toast.LENGTH_SHORT)
                     return
                 }
             } catch (_: Exception) {}
@@ -693,7 +728,7 @@ class MainActivity : AppCompatActivity() {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             startActivity(defaultIntent)
-            Toast.makeText(this, "⚡ جاري فتح ${site.title} مع تفعيل المترجم", Toast.LENGTH_SHORT).show()
+            showLaunchNotice("⚡ جاري فتح ${site.title} مع تفعيل المترجم", Toast.LENGTH_SHORT)
         } catch (e: Exception) {
             Toast.makeText(this, "تعذر فتح الرابط: ${e.message}", Toast.LENGTH_SHORT).show()
         }
@@ -788,7 +823,7 @@ class MainActivity : AppCompatActivity() {
 
         startForegroundService(serviceIntent)
 
-        Toast.makeText(this, "تم تشغيل المترجم! يمكنك الآن فتح تطبيق المانجا واستخدام الزر العائم للترجمة", Toast.LENGTH_LONG).show()
+        showLaunchNotice("تم تشغيل المترجم! يمكنك الآن فتح تطبيق المانجا واستخدام الزر العائم للترجمة", Toast.LENGTH_LONG)
 
         binding.root.postDelayed({
             updateServiceButtonState()

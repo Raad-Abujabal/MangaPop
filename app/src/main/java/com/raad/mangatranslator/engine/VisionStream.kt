@@ -14,7 +14,8 @@ internal class VisionStream {
     private var escaped = false
     private var depth = 0
     private var start = -1
-    private var stopped = false
+    var stopped = false
+        private set
     private val items = mutableListOf<JsonObject>()
 
     fun accept(event: String): List<JsonObject> {
@@ -60,7 +61,16 @@ internal class VisionStream {
 
     fun finish(): JsonArray {
         require(stopped && !quoted && depth == 0)
-        val raw = text.toString().trim()
+        val body = text.toString().trim()
+        // Some endpoints wrap otherwise valid JSON even when MIME is specified.
+        // Accept exactly one complete fence. Never repair a partial array.
+        val raw = when {
+            body.startsWith("```json", true) && body.endsWith("```") && body.length >= 10 ->
+                body.substring(7, body.length - 3).trim()
+            body.startsWith("```") && body.endsWith("```") && body.length >= 6 ->
+                body.substring(3, body.length - 3).trim()
+            else -> body
+        }
         require(raw.startsWith("[") && raw.endsWith("]"))
         val result = JsonParser.parseString(raw).asJsonArray
         require(result.size() == items.size && result.toList() == items)

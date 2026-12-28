@@ -395,7 +395,10 @@ class ScreenCaptureService : Service() {
         )
     }
     private val pixels = ScreenPixels()
-    private data class Captured(val bitmap: Bitmap, val top: Int, val digest: String)
+    private data class Captured(
+        val signature: FrameSignature, val top: Int,
+        val bitmap: Bitmap?, val replay: List<TranslatedBubble>?
+    )
     private val ocrPages = object : LinkedHashMap<String, OcrResult.Success>(8, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, OcrResult.Success>) = size > 8
     }
@@ -850,8 +853,24 @@ class ScreenCaptureService : Service() {
         coordinator.triggerCapture(reason)
     }
 
+    private var readerWake: kotlinx.coroutines.Job? = null
+
+    fun onReaderUncovered() {
+        // When opening the reader from MangaPop, accessibility may have
+        // already delivered the switch while the old window was still visible.
+        val before = currentGeneration.get()
+        readerWake?.cancel()
+        readerWake = serviceScope.launch {
+            delay(210)
+            if (!MainActivity.isOnScreen && !isCleaningUp.get() &&
+                before == currentGeneration.get() && !isCapturing && captureSession != null) {
+                triggerCapture("reader_uncovered")
+            }
+        }
+    }
+
     private suspend fun executePipeline(gen: Long): PipelineResult {
-        if (gen != coordinator.currentGeneration.get() || !coordinator.isActive.get()) {
+        if (MainActivity.isOnScreen || gen != coordinator.currentGeneration.get() || !coordinator.isActive.get()) {
             return PipelineResult.TransientFailure()
         }
 
@@ -891,31 +910,30 @@ class ScreenCaptureService : Service() {
                 ghostOverlay?.visibility = View.INVISIBLE
                 delay(16)
             }
-            captureScreenBitmap(session, topPercent, bottomPercent, trace)
+            captureScreenBitmap(session, topPercent, bottomPercent, trace, route, mode, language)
         } finally {
             if (hadBubbles) ghostOverlay?.visibility = View.VISIBLE
             trace.record("capture", captureStart)
         } ?: return PipelineResult.TransientFailure()
 
-        val croppedBitmap = frame.bitmap
+        val signature = frame.signature
         val safeTop = frame.top
-        val signature = FrameSignature(
-            "${session.sessionId}|$safeTop|$route|ar", croppedBitmap.width, croppedBitmap.height,
-            mode, language, 0L, intArrayOf(), exactDigest = frame.digest
-        )
+        if (gen != currentGeneration.get() || captureSession !== session || MainActivity.isOnScreen) {
+            frame.bitmap?.recycle()
+            return PipelineResult.TransientFailure()
+        }
+        if (hadBubbles && signature.isVisuallyIdentical(lastFrameSignature)) {
+            frame.bitmap?.recycle()
+            trace.record("unchanged", captureStart)
+            return PipelineResult.ContentUnchanged
+        }
+        frame.replay?.let { cached ->
+            lastFrameSignature = signature
+            return PipelineResult.Success(cached)
+        }
+        val croppedBitmap = checkNotNull(frame.bitmap)
         val geminiLease = CompletionLease { if (!croppedBitmap.isRecycled) croppedBitmap.recycle() }
         return try {
-            if (gen != currentGeneration.get() || captureSession !== session) return PipelineResult.TransientFailure()
-            if (hadBubbles && signature.isVisuallyIdentical(lastFrameSignature)) {
-                trace.record("unchanged", captureStart)
-                return PipelineResult.ContentUnchanged
-            }
-            val lookup = System.nanoTime()
-            frameReplayCache.findMatch(signature)?.let { cached ->
-                lastFrameSignature = signature
-                trace.record("page_cache", lookup, "count=${cached.size}")
-                return PipelineResult.Success(cached)
-            }
             // Never show an old page's translations while a different frame is being processed.
             if (hadBubbles && lastFrameSignature != null) ghostOverlay?.clearImmediately()
             lastFrameSignature = null
@@ -1125,7 +1143,8 @@ class ScreenCaptureService : Service() {
     }
 
     private suspend fun captureScreenBitmap(
-        session: CaptureSession, topPercent: Int, bottomPercent: Int, trace: PageTrace
+        session: CaptureSession, topPercent: Int, bottomPercent: Int, trace: PageTrace,
+        route: String, mode: String, language: String
     ): Captured? {
         var produced: Bitmap? = null
         return try {
@@ -1151,11 +1170,25 @@ class ScreenCaptureService : Service() {
                             val hashStart = System.nanoTime()
                             val digest = pixels.fingerprint(data)
                             trace.record("fingerprint", hashStart)
-                            val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                            produced = bitmap
-                            bitmap.copyPixelsFromBuffer(data)
-                            trace.record("image_prep", start, "width=$w height=$h")
-                            Captured(bitmap, top, digest)
+                            val signature = FrameSignature(
+                                "${session.sessionId}|$top|$route|ar", w, h,
+                                mode, language, 0L, intArrayOf(), exactDigest = digest
+                            )
+                            // Reuse a complete page before allocating the ~8 MiB ROI. The
+                            // exact lookup is synchronized. The main thread rechecks generation.
+                            val lookup = System.nanoTime()
+                            val cached = frameReplayCache.findMatch(signature)
+                            val bitmap = if (cached == null) {
+                                Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { output ->
+                                    produced = output
+                                    output.copyPixelsFromBuffer(data)
+                                }
+                            } else {
+                                trace.record("page_cache", lookup, "count=${cached.size}")
+                                null
+                            }
+                            trace.record("image_prep", start, "width=$w height=$h bitmap=${if (bitmap == null) 0 else 1}")
+                            Captured(signature, top, bitmap, cached)
                         }
                     }
                     if (frame != null) return@withContext frame

@@ -12,6 +12,7 @@ import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
@@ -406,7 +407,22 @@ class OcrEngine {
         }
         return try {
             withContext(Dispatchers.Default) {
-                recognizeOwned(bitmap, language, topOffsetPx, readingMode, lease)
+                val initial = recognizeOwned(bitmap, language, topOffsetPx, readingMode, lease)
+                if (initial !== OcrResult.Empty || language != "auto") return@withContext initial
+                // Auto historically used Latin only. Only retry an empty result. Never
+                // override the reader's language or run several native tasks at once.
+                for (script in AutoScript.retryOrder) {
+                    coroutineContext.ensureActive()
+                    val start = System.nanoTime()
+                    val attempt = recognizeOwned(bitmap, script, topOffsetPx, readingMode, lease)
+                    val matches = (attempt as? OcrResult.Success)?.candidates?.filter {
+                        AutoScript.matches(script, it.text)
+                    }.orEmpty()
+                    coroutineContext[PageTrace]?.record("ocr_retry", start, "lang=$script count=${matches.size}")
+                    if (matches.isNotEmpty()) return@withContext OcrResult.Success(matches)
+                    if (attempt is OcrResult.Failure) return@withContext attempt
+                }
+                initial
             }
         } finally {
             lease.finish()

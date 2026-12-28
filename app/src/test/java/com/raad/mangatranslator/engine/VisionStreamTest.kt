@@ -27,6 +27,20 @@ class VisionStreamTest {
         assertEquals(1, s.accept(event("$item]", "STOP")).size)
         assertEquals(2, s.finish().size())
     }
+    @Test fun acceptsOnlyClosedJsonFencesAndStopsAtFinalCandidate() {
+        val s = VisionStream()
+        s.accept(event("```json\n[$item"))
+        assertFalse(s.stopped)
+        s.accept(event("]\n```", "STOP"))
+        assertTrue(s.stopped)
+        assertEquals(1, s.finish().size())
+        assertTrue(runCatching { s.accept(event("[]")) }.isFailure)
+        for (raw in listOf("```json\n[$item]", "prefix [$item]", "```xml\n[$item]```")) {
+            val invalid = VisionStream()
+            invalid.accept(event(raw, "STOP"))
+            assertTrue(runCatching { invalid.finish() }.isFailure)
+        }
+    }
     @Test fun incompleteOrTruncatedOutputIsNotACompletePage() {
         listOf(null,"MAX_TOKENS","SAFETY").forEach { reason ->
             assertTrue(runCatching {

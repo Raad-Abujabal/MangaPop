@@ -64,3 +64,53 @@ jobs:
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 7
+      - name: Keep the exact source tree with the tested binary
+        run: git archive --format=zip --prefix=MangaPop-2.1.0/ -o "$RUNNER_TEMP/MangaPop-2.1.0-source.zip" HEAD
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mangapop-source
+          path: ${{ runner.temp }}/MangaPop-2.1.0-source.zip
+          if-no-files-found: error
+          retention-days: 7
+  android14:
+    needs: android
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mangapop-apks
+          path: product
+      - uses: actions/download-artifact@v4
+        with:
+          name: device-tests
+          path: suite
+      - name: Exercise the release on a disposable API 34 emulator
+        shell: bash
+        run: |
+          set -eu
+          export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          image="system-images;android-34;google_apis;x86_64"
+          sdkmanager "emulator" "platform-tools" "$image" >/dev/null
+          echo no | avdmanager create avd -n mptest -k "$image" --force
+          if [[ -e /dev/kvm && ! -w /dev/kvm ]]; then
+            sudo setfacl -m "u:$USER:rw" /dev/kvm
+          fi
+          emulator @mptest -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -cores 2 -memory 3072 >"$RUNNER_TEMP/avd.log" 2>&1 &
+          emu=$!
+          trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
+          adb start-server
+          for i in {1..150}; do
+            if ! kill -0 "$emu" 2>/dev/null; then tail -n 20 "$RUNNER_TEMP/avd.log"; exit 1; fi
+            boot=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
+            [[ "$boot" == 1 ]] && break
+            sleep 2
+          done
+          test "$boot" = 1
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb install -t product/app-release.apk
+          adb install -t suite/app-release-androidTest.apk
+          adb shell am instrument -w -e cloud yes com.raad.mangatranslator.perf.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/results"
+          adb logcat -d -s MPDevice:I
+          grep -E 'OK \([0-9]+ tests\)' "$RUNNER_TEMP/results"

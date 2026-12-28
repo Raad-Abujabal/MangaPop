@@ -1,0 +1,81 @@
+package com.raad.mangatranslator
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.raad.mangatranslator.engine.*
+import com.google.gson.Gson
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.*
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.util.concurrent.atomic.AtomicInteger
+
+/** Only synthetic pixels and in-process replies. No sockets or real credentials. */
+@RunWith(AndroidJUnit4::class)
+class DeviceSafetyTest {
+    @Test fun mainScreenGateFollowsActivityRecreation() {
+        if (InstrumentationRegistry.getArguments().getString("cloud") != "yes") return
+        ActivityScenario.launch(MainActivity::class.java).use { activity ->
+            activity.onActivity { assertTrue(MainActivity.isOnScreen) }
+            activity.recreate()
+            activity.onActivity { assertTrue(MainActivity.isOnScreen) }
+        }
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            assertFalse(MainActivity.isOnScreen)
+        }
+    }
+
+    @Test fun autoCanReadKoreanWhenLatinFindsNoText() = runBlocking {
+        val bitmap = Bitmap.createBitmap(1080, 720, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(Color.WHITE)
+        val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; textSize = 54f }
+        val page = Canvas(bitmap)
+        page.drawText("잠깐만 기다려 주세요.", 140f, 180f, ink)
+        page.drawText("우리 내일 다시 만나요.", 135f, 560f, ink)
+        val engine = OcrEngine()
+        try {
+            val primary = engine.recognizeText(bitmap, "en", 0, "manga")
+            val result = engine.recognizeText(bitmap, "auto", 0, "manga", recycleInputOnComplete = true)
+            assertTrue(bitmap.isRecycled)
+            assertTrue(result is OcrResult.Success)
+            val texts = (result as OcrResult.Success).candidates.map { it.text }
+            val hits = texts.count { line -> line.any { it in '\uAC00'..'\uD7A3' } }
+            android.util.Log.i("MPDevice", "auto latinEmpty=${primary === OcrResult.Empty} korean=$hits")
+            if (primary === OcrResult.Empty) assertTrue(hits > 0)
+        } finally { engine.close() }
+    }
+
+    @Test fun wholePageUsesOneVisionCallAndPreservesGeometry() = runBlocking {
+        val calls = AtomicInteger()
+        val expected = listOf("انتظرني!", "نستطيع اللحاق بالقطار.")
+        val items = expected.mapIndexed { i, ar ->
+            mapOf("box_2d" to listOf(i * 500 + 20, 100, i * 500 + 260, 900), "translation" to ar)
+        }
+        val gson = Gson()
+        val reply = """data: {"candidates":[{"content":{"parts":[{"text":${gson.toJson(gson.toJson(items))}}]},"finishReason":"STOP"}]}""" + "\n\n"
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            calls.incrementAndGet()
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .message("OK").code(200).body(reply.toResponseBody("text/event-stream".toMediaType())).build()
+        }.build()
+        val engine = TranslationEngine(geminiClient = client, geminiBaseUrl = "https://fixture.invalid")
+        val bitmap = Bitmap.createBitmap(500, 1000, Bitmap.Config.ARGB_8888)
+        try {
+            val result = withTimeout(5000) {
+                engine.translateWithGeminiVision(bitmap, 37, "fixture", "manga") { }
+            }
+            assertEquals(expected, result?.map { it.translatedText })
+            assertEquals(listOf(57,557), result?.map { it.bounds.top })
+            assertEquals(1, calls.get())
+        } finally { bitmap.recycle() }
+    }
+}
