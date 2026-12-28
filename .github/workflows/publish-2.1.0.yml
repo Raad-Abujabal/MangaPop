@@ -65,6 +65,9 @@ jobs:
           Android 8 or later. [Changes](https://github.com/Raad-Abujabal/MangaPop/blob/599e283b9abc72d13c040dfab32406c7af7b4898/CHANGELOG.md) · [65 JVM tests and 9 Android 14 emulator tests](https://github.com/Raad-Abujabal/MangaPop/actions/runs/52346982187). The final preview has not been benchmarked on a physical phone.
           NOTES
           if gh release view v2.1.0 >/dev/null 2>&1; then echo "The release already exists. Stopping."; exit 1; fi
-          gh release create v2.1.0 --target "$TESTED" --prerelease --title 'MangaPop 2.1.0 · Performance preview' --notes-file notes.md MangaPop-v2.1.0.apk MangaPop-2.1.0-source.zip SHA256SUMS.txt
+          # Tag the current publishing commit. The APK and source ZIP stay pinned to the tested run.
+          changes=$(gh api "repos/$GH_REPO/compare/$TESTED...$GITHUB_SHA" --jq '.files[].filename')
+          if printf '%s\n' "$changes" | grep -vE '^([.]github/workflows/[^/]+[.]yml|README[.]md)$'; then exit 1; fi
+          gh release create v2.1.0 --target "$GITHUB_SHA" --prerelease --title 'MangaPop 2.1.0 · Performance preview' --notes-file notes.md MangaPop-v2.1.0.apk MangaPop-2.1.0-source.zip SHA256SUMS.txt
           gh release download v2.1.0 -D verified
           (cd verified && sha256sum -c ../SHA256SUMS.txt)
