@@ -1,0 +1,39 @@
+name: Promote MangaPop 2.1.0 to public release
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/promote-2.1.0.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  promote:
+    if: github.repository == 'Raad-Abujabal/MangaPop' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: Raad-Abujabal/MangaPop
+    steps:
+      - name: Verify and promote existing release without replacing assets
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GH_REPO/releases/tags/v2.1.0 --jq '.assets[] | select(.name == "MangaPop-v2.1.0.apk") | .digest')" = "sha256:18049016fde6f39d11b14f974e9cb4e76303f82d465af6f895f1a7bd99237667"
+          cat > notes.md <<'NOTES'
+          ## MangaPop 2.1.0
+          Public open-source Android release.
+          
+          - Progressive translation while preserving page context.
+          - Faster repeated-page rendering and reduced duplicate requests.
+          - Cancellation of obsolete work on scrolling and improved recognition fallback.
+          
+          ### Installation
+          Download MangaPop-v2.1.0.apk for Android 8 or later. The APK uses application ID `com.raad.mangatranslator.perf` (27) and the CI test certificate, and is intended for fresh installations. Existing locally signed installations need the same local signing identity for an in-place update. Do not uninstall to resolve a signing conflict.
+          
+          The Windows EXE is an update utility, not a desktop manga reader. It requires the original local signing identity when updating a locally signed installation.
+          
+          The tested build passed 65 JVM tests and 9 Android 14 emulator tests. The final cloud build has not been independently benchmarked on a physical phone. Network delays and translation quality can vary.
+          
+          [Changelog](https://github.com/Raad-Abujabal/MangaPop/blob/main/CHANGELOG.md) · [Test results](https://github.com/Raad-Abujabal/MangaPop/actions/runs/52346982187)
+          NOTES
+          gh release edit v2.1.0 --title 'MangaPop 2.1.0' --prerelease=false --latest --notes-file notes.md
+          test "$(gh api repos/$GH_REPO/releases/tags/v2.1.0 --jq '.prerelease')" = false
