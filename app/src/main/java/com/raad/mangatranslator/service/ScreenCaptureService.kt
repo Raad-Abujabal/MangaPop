@@ -971,11 +971,7 @@ class ScreenCaptureService : Service() {
                     } finally {
                         Log.i("MangaPopPerf", "gen=$gen stage=gemini_vision elapsed_ms=${android.os.SystemClock.elapsedRealtime() - visionStartedAt}")
                     }
-                    if (results != null) {
-                        if (results.isEmpty()) {
-                            ghostOverlay?.clearImmediately()
-                            return PipelineResult.NoTextOnPage
-                        }
+                    if (!results.isNullOrEmpty()) {
                         enrichNew(results)
                         if (gen != currentGeneration.get()) return PipelineResult.TransientFailure()
                         lastFrameSignature = signature
@@ -1045,6 +1041,17 @@ class ScreenCaptureService : Service() {
             is OcrResult.Success -> {
                 val candidates = ocrResult.candidates
                 val texts = candidates.map { it.text }
+                fun bubblesFor(values: List<String?>): List<TranslatedBubble> =
+                    candidates.mapIndexedNotNull { i, c ->
+                        val arabic = values.getOrNull(i)?.takeIf { it.isNotBlank() } ?: return@mapIndexedNotNull null
+                        TranslatedBubble(
+                            bounds = c.bounds, originalText = c.text, translatedText = arabic,
+                            originalLineHeight = c.originalLineHeight, lineCount = c.lineCount,
+                            backgroundColor = c.backgroundColor, textColor = c.textColor,
+                            cavityLeft = c.cavityLeft, cavityTop = c.cavityTop, cavityRight = c.cavityRight,
+                            cavityBottom = c.cavityBottom, isUniformBalloon = c.isUniformBalloon
+                        )
+                    }
                 val translationStartedAt = android.os.SystemClock.elapsedRealtime()
                 val batchResult = try {
                     if (geminiTextKey != null) {
@@ -1058,7 +1065,12 @@ class ScreenCaptureService : Service() {
                         }
                         geminiTextBackoff.recordSuccess()
                         textResult
-                    } else translationEngine.translateBatchDetailed(texts, selectedLanguage, "ar")
+                    } else translationEngine.translateBatchDetailed(texts, selectedLanguage, "ar") { partial ->
+                        val ready = bubblesFor(partial)
+                        withContext(Dispatchers.Main.immediate) {
+                            if (ready.isNotEmpty() && gen == currentGeneration.get()) renderMeasured(ready, false)
+                        }
+                    }
                 } finally {
                     Log.i("MangaPopPerf", "gen=$gen stage=text_translation elapsed_ms=${android.os.SystemClock.elapsedRealtime() - translationStartedAt}")
                 }
@@ -1069,36 +1081,14 @@ class ScreenCaptureService : Service() {
 
                 when (batchResult) {
                     is TranslationBatchResult.Failure -> {
-                        Log.w(TAG, "Batch translation error: ${batchResult.error.message}")
+                        Log.w(TAG, "Batch translation error: ${batchResult.error.javaClass.simpleName}")
                         withContext(Dispatchers.Main) {
                             Toast.makeText(this@ScreenCaptureService, "تعذر الاتصال بخدمة الترجمة", Toast.LENGTH_SHORT).show()
                         }
                         PipelineResult.TransientFailure(batchResult.error)
                     }
                     is TranslationBatchResult.FullSuccess -> {
-                        val bubbles = mutableListOf<TranslatedBubble>()
-                        for (i in candidates.indices) {
-                            val arabic = batchResult.translations.getOrNull(i)
-                            if (!arabic.isNullOrBlank()) {
-                                val c = candidates[i]
-                                bubbles.add(
-                                    TranslatedBubble(
-                                        bounds = c.bounds,
-                                        originalText = c.text,
-                                        translatedText = arabic,
-                                        originalLineHeight = c.originalLineHeight,
-                                        lineCount = c.lineCount,
-                                        backgroundColor = c.backgroundColor,
-                                        textColor = c.textColor,
-                                        cavityLeft = c.cavityLeft,
-                                        cavityTop = c.cavityTop,
-                                        cavityRight = c.cavityRight,
-                                        cavityBottom = c.cavityBottom,
-                                        isUniformBalloon = c.isUniformBalloon
-                                    )
-                                )
-                            }
-                        }
+                        val bubbles = bubblesFor(batchResult.translations)
                         lastFrameSignature = signature
                         frameReplayCache.put(signature, bubbles)
                         withContext(Dispatchers.Main) {
@@ -1109,29 +1099,7 @@ class ScreenCaptureService : Service() {
                         PipelineResult.Success(bubbles, signature.dHash, hasPartialFailures = false)
                     }
                     is TranslationBatchResult.PartialSuccess -> {
-                        val bubbles = mutableListOf<TranslatedBubble>()
-                        for (i in candidates.indices) {
-                            val arabic = batchResult.translations.getOrNull(i)
-                            if (!arabic.isNullOrBlank()) {
-                                val c = candidates[i]
-                                bubbles.add(
-                                    TranslatedBubble(
-                                        bounds = c.bounds,
-                                        originalText = c.text,
-                                        translatedText = arabic,
-                                        originalLineHeight = c.originalLineHeight,
-                                        lineCount = c.lineCount,
-                                        backgroundColor = c.backgroundColor,
-                                        textColor = c.textColor,
-                                        cavityLeft = c.cavityLeft,
-                                        cavityTop = c.cavityTop,
-                                        cavityRight = c.cavityRight,
-                                        cavityBottom = c.cavityBottom,
-                                        isUniformBalloon = c.isUniformBalloon
-                                    )
-                                )
-                            }
-                        }
+                        val bubbles = bubblesFor(batchResult.translations)
                         // Do not lock signature so missing items can retry
                         lastFrameSignature = null
                         withContext(Dispatchers.Main) {

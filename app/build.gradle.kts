@@ -17,6 +17,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    if (providers.gradleProperty("deviceBuild").orNull == "true") testBuildType = "release"
     buildTypes {
         debug {
             applicationIdSuffix = ".diagnostics"

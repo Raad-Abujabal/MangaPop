@@ -14,8 +14,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -111,6 +109,12 @@ class TranslationEngine(
         loadPersistentCache()
     }
 
+    private fun pageContext(texts: List<String>): String {
+        val bytes = gson.toJson(texts.map { it.trim() }).toByteArray(Charsets.UTF_8)
+        return java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(java.security.MessageDigest.getInstance("SHA-256").digest(bytes))
+    }
+
     fun makeCacheKey(text: String, sourceLang: String, targetLang: String, engine: String = "gtx"): String {
         return "${engine}_${sourceLang.lowercase()}_${targetLang.lowercase()}_${text.trim()}"
     }
@@ -158,7 +162,7 @@ class TranslationEngine(
         } catch (ignored: Exception) {}
     }
 
-    private fun savePersistentCacheSnapshot() {
+    @Synchronized private fun savePersistentCacheSnapshot() {
         val prefs = persistentPrefs ?: return
         try {
             val snapshot = synchronized(cacheLock) {
@@ -187,7 +191,8 @@ class TranslationEngine(
     suspend fun translateBatchDetailed(
         texts: List<String>,
         sourceLang: String = "auto",
-        targetLang: String = "ar"
+        targetLang: String = "ar",
+        onProgress: (suspend (List<String?>) -> Unit)? = null
     ): TranslationBatchResult = withContext(Dispatchers.IO) {
         if (texts.isEmpty()) {
             return@withContext TranslationBatchResult.FullSuccess(emptyList())
@@ -196,6 +201,11 @@ class TranslationEngine(
         val results = MutableList<String?>(texts.size) { null }
         val missingMap = mutableMapOf<String, MutableList<Int>>()
         var nonEmptyTotal = 0
+        val context = if (enableSingleRequestCoalescing && texts.size > 1) pageContext(texts) else null
+        fun keyFor(text: String): String {
+            val provider = if (context != null && text.length < 24) "gtx_$context" else "gtx"
+            return makeCacheKey(text, sourceLang, targetLang, provider)
+        }
 
         // 1. Resolve from in-memory / persistent cache first (strictly synchronized under cacheLock)
         for (i in texts.indices) {
@@ -205,7 +215,7 @@ class TranslationEngine(
                 continue
             }
             nonEmptyTotal++
-            val key = makeCacheKey(trimmed, sourceLang, targetLang)
+            val key = keyFor(trimmed)
             val cached = getCachedTranslation(key)
             if (cached != null) {
                 results[i] = cached
@@ -218,78 +228,91 @@ class TranslationEngine(
             return@withContext TranslationBatchResult.FullSuccess(results.filterNotNull())
         }
 
-        // 2. In-flight deduplication across distinct missing texts
-        val uniqueMissingTexts = missingMap.keys.toList()
-        val lastError = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
-
-        // 2a. Fast-path: Single-Request Coalescing (Hikari-style turbo batching) when enabled
-        var translations: List<String?>? = null
-        if (enableSingleRequestCoalescing && uniqueMissingTexts.size in 2..12) {
-            val combinedChars = uniqueMissingTexts.sumOf { it.length }
-            if (combinedChars <= 1600) {
-                try {
-                    val joined = uniqueMissingTexts.joinToString(COALESCE_DELIMITER)
-                    val joinedTranslated = requestSemaphore.withPermit {
-                        translateTextFreeInternal(joined, sourceLang, targetLang)
-                    }
-                    if (!joinedTranslated.isNullOrBlank()) {
-                        val parts = joinedTranslated.split(COALESCE_SPLIT_REGEX).map { it.trim() }
-                        if (parts.size == uniqueMissingTexts.size && parts.all { it.isNotEmpty() }) {
-                            translations = parts
-                        }
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    lastError.set(e)
-                }
-            }
-        }
-
-        // 2b. Standard parallel deduplicated execution (or fallback if coalescing wasn't used)
-        if (translations == null) {
-            translations = coroutineScope {
-                uniqueMissingTexts.map { text ->
-                    async {
-                        requestSemaphore.withPermit {
-                            try {
-                                translateTextFreeInternal(text, sourceLang, targetLang)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                lastError.set(e)
-                                null
-                            }
-                        }
-                    }
-                }.awaitAll()
-            }
-        }
-
+        val unique = missingMap.keys.toList()
+        var failure: Throwable? = null
         val failedIndices = mutableSetOf<Int>()
-
-        // 3. Map responses to all occurrences and populate cache only on success
-        for (j in uniqueMissingTexts.indices) {
-            val text = uniqueMissingTexts[j]
-            val translated = translations[j]
-            val targetIndices = missingMap[text] ?: continue
-
-            if (translated != null && translated.isNotBlank()) {
-                val key = makeCacheKey(text, sourceLang, targetLang)
-                putCachedTranslation(key, translated)
-                for (idx in targetIndices) {
-                    results[idx] = translated
-                }
-            } else {
-                for (idx in targetIndices) {
-                    results[idx] = null
-                    failedIndices.add(idx)
-                }
+        var lastPreview = 0L
+        var dirty = false
+        suspend fun preview() {
+            if (onProgress == null || results.none { !it.isNullOrBlank() } || results.none { it == null }) return
+            val now = System.nanoTime()
+            if (lastPreview == 0L || now - lastPreview >= 60_000_000L) {
+                onProgress(results.toList())
+                lastPreview = now
             }
         }
+        fun accept(text: String, value: String?) {
+            val indices = missingMap.getValue(text)
+            if (value.isNullOrBlank()) {
+                failedIndices.addAll(indices)
+            } else {
+                synchronized(cacheLock) { translationCache[keyFor(text)] = value }
+                dirty = true
+                indices.forEach { results[it] = value }
+            }
+        }
+        preview()
+        val groups = mutableListOf<MutableList<String>>()
+        var used = 0
+        for (text in unique) {
+            val encoded = URLEncoder.encode(text, "UTF-8").length
+            val batchable = enableSingleRequestCoalescing && !text.contains("|||MP_SEP|||")
+            val cost = encoded + 36
+            if (groups.isEmpty() || !batchable || groups.last().size >= 12 || used + cost > 5400) {
+                groups.add(mutableListOf())
+                used = 0
+            }
+            groups.last().add(text)
+            used = if (batchable) used + cost else 5400
+        }
+        data class Reply(val group: List<String>, val values: List<String>?, val error: Throwable?)
+        // Only this collector mutates result positions. No waiting for the slowest request to paint.
+        suspend fun wave(work: List<List<String>>, retry: MutableList<List<String>>) = coroutineScope {
+            val index = AtomicInteger()
+            val replies = Channel<Reply>(MAX_CONCURRENT_REQUESTS)
+            repeat(minOf(work.size, MAX_CONCURRENT_REQUESTS)) {
+                launch {
+                    while (true) {
+                        val group = work.getOrNull(index.getAndIncrement()) ?: break
+                        val reply = try {
+                            val raw = requestSemaphore.withPermit {
+                                translateTextFreeInternal(group.joinToString(COALESCE_DELIMITER), sourceLang, targetLang)
+                            }
+                            val parts = if (group.size == 1) listOfNotNull(raw)
+                                else raw?.split(COALESCE_SPLIT_REGEX)?.map { it.trim() }.orEmpty()
+                            val valid = parts.size == group.size && parts.all { it.isNotBlank() }
+                            Reply(group, parts.takeIf { valid }, null)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Reply(group, null, e)
+                        }
+                        replies.send(reply)
+                    }
+                }
+            }
+            repeat(work.size) {
+                val reply = replies.receive()
+                val error = reply.error
+                if (error != null) failure = error
+                // Split only a delimiter mismatch or a rejected long query. Never amplify an outage.
+                val split = reply.values == null && reply.group.size > 1 &&
+                    (error == null || error is TranslationHttpException && error.code in setOf(400, 413, 414))
+                if (split) reply.group.forEach { retry.add(listOf(it)) }
+                else {
+                    reply.group.forEachIndexed { i, text -> accept(text, reply.values?.get(i)) }
+                    preview()
+                }
+            }
+            replies.close()
+        }
+        val retry = mutableListOf<List<String>>()
+        wave(groups, retry)
+        if (retry.isNotEmpty()) wave(retry, mutableListOf())
+        if (dirty) savePersistentCacheSnapshot()
 
         if (nonEmptyTotal > 0 && failedIndices.size >= nonEmptyTotal) {
-            val err = lastError.get() ?: IOException("All translations in batch failed")
+            val err = failure ?: IOException("All translations in batch failed")
             return@withContext TranslationBatchResult.Failure(
                 err,
                 isTransient = err !is TranslationHttpException || err.code == 429 || err.code in 500..599
@@ -300,7 +323,7 @@ class TranslationEngine(
         if (failedIndices.isEmpty()) {
             TranslationBatchResult.FullSuccess(nonNullResults)
         } else {
-            TranslationBatchResult.PartialSuccess(nonNullResults, failedIndices, lastError.get())
+            TranslationBatchResult.PartialSuccess(nonNullResults, failedIndices, failure)
         }
     }
 
@@ -325,15 +348,17 @@ class TranslationEngine(
         if (apiKey.isBlank()) return@withContext null
         if (texts.isEmpty()) return@withContext TranslationBatchResult.FullSuccess(emptyList())
         val output = MutableList<String?>(texts.size) { null }
+        val engineKey = "gemini_text_${geminiModel}_${pageContext(texts)}"
         val missing = linkedMapOf<String, MutableList<Int>>()
         for (i in texts.indices) {
             val text = texts[i].trim()
             if (text.isEmpty()) { output[i] = ""; continue }
-            val cached = getCachedTranslation(makeCacheKey(text, sourceLang, "ar", "gemini_text"))
+            val cached = getCachedTranslation(makeCacheKey(text, sourceLang, "ar", engineKey))
             if (cached != null) output[i] = cached
             else missing.getOrPut(text) { mutableListOf() }.add(i)
         }
         if (missing.isNotEmpty()) {
+            if (System.currentTimeMillis() < visionCooldown.get()) return@withContext null
             val prep = System.nanoTime()
             val payload = JsonObject().apply {
                 add("contents", JsonArray().apply { add(JsonObject().apply {
@@ -354,7 +379,7 @@ class TranslationEngine(
             synchronized(cacheLock) {
                 for ((index, item) in missing.entries.withIndex()) {
                     val value = translated[index]
-                    translationCache[makeCacheKey(item.key, sourceLang, "ar", "gemini_text")] = value
+                    translationCache[makeCacheKey(item.key, sourceLang, "ar", engineKey)] = value
                     item.value.forEach { output[it] = value }
                 }
             }
@@ -376,7 +401,7 @@ class TranslationEngine(
                     response.use { res ->
                         if (!continuation.isActive) return
                         val result = try {
-                            if (!res.isSuccessful) null else {
+                            if (!res.isSuccessful) { rateLimitVision(res); null } else {
                                 val body = res.body?.string() ?: ""
                                 val parseStart = System.nanoTime()
                                 val root = JsonParser.parseString(body).asJsonObject
@@ -438,38 +463,38 @@ class TranslationEngine(
             } catch (e: TranslationHttpException) {
                 // Non-transient client errors (400, 401, 403, 404): DO NOT RETRY!
                 if (e.code in 400..499 && e.code != 429) {
-                    Log.w(TAG, "Permanent client error HTTP ${e.code}: ${e.message}")
+                    Log.w(TAG, "Permanent client error HTTP ${e.code}: ${e.javaClass.simpleName}")
                     throw e
                 }
 
                 val retrySec = e.retryAfterSeconds
                 val waitMs = if (retrySec != null) {
-                    (retrySec * 1000L).coerceAtLeast(1000L)
+                    retrySec.coerceIn(1, 86400) * 1000L
                 } else {
                     val base = if (e.code == 429) 1000L else 400L
-                    base * (attempt + 1) + Random.nextLong(100, 300)
+                    base * (1L shl attempt) + Random.nextLong(100, 300)
                 }
 
                 // Engage global circuit breaker so parallel requests do not spam server
-                cooldownDeadline.updateAndGet { previous -> maxOf(previous, System.currentTimeMillis() + waitMs) }
+                if (e.code == 429 || retrySec != null) cooldownDeadline.updateAndGet { previous -> maxOf(previous, System.currentTimeMillis() + waitMs) }
 
                 if (attempt < maxRetries && waitMs <= 10000L) {
                     attempt++
                     delay(waitMs)
                 } else {
-                    Log.w(TAG, "Translation retries exhausted or backoff too long (${waitMs}ms): ${e.message}")
+                    Log.w(TAG, "Translation retries exhausted or backoff too long (${waitMs}ms): ${e.javaClass.simpleName}")
                     throw e
                 }
             } catch (e: IOException) {
                 attempt++
                 if (attempt <= maxRetries) {
-                    delay(300L * attempt + Random.nextLong(50, 150))
+                    delay(300L * (1L shl (attempt - 1)) + Random.nextLong(50, 150))
                 } else {
-                    Log.w(TAG, "Network IO error: ${e.message}")
+                    Log.w(TAG, "Network IO error: ${e.javaClass.simpleName}")
                     throw e
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Unexpected translation error: ${e.message}")
+                Log.w(TAG, "Unexpected translation error: ${e.javaClass.simpleName}")
                 throw e
             }
         }
@@ -628,6 +653,7 @@ class TranslationEngine(
                 })
             }
             add("contents", contents)
+            add("generationConfig", JsonObject().apply { addProperty("responseMimeType", "application/json") })
         }
 
         // Keep the model configurable; credentials are sent only in the API key header.

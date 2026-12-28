@@ -24,7 +24,16 @@ jobs:
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-34' 'build-tools;34.0.0'
       - name: Run tests and assemble both build types
-        run: bash gradlew --no-daemon --console=plain --continue -PdeviceBuild=true testDebugUnitTest assembleDebug assembleRelease
+        run: bash gradlew --no-daemon --console=plain --continue -PdeviceBuild=true testDebugUnitTest assembleDebug assembleRelease assembleReleaseAndroidTest
+      - name: Count test outcomes
+        if: always()
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          results = [ET.parse(f).getroot() for f in Path('app/build/test-results/testDebugUnitTest').glob('*.xml')]
+          print("JUNIT", {k: sum(int(r.get(k,0)) for r in results) for k in ['tests','failures','errors','skipped']})
+          PY
       - name: Save Android test results
         if: always()
         uses: actions/upload-artifact@v4
@@ -40,7 +49,14 @@ jobs:
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging"
           grep "package: name='com.raad.mangatranslator.perf'" "$RUNNER_TEMP/badging"
           if grep -q application-debuggable "$RUNNER_TEMP/badging"; then exit 1; fi
-          sha256sum "$apk"
+          sha256sum "$apk" app/build/outputs/apk/androidTest/release/*.apk
+      - name: Save instrumentation runner
+        uses: actions/upload-artifact@v4
+        with:
+          name: device-tests
+          path: app/build/outputs/apk/androidTest/release/*.apk
+          if-no-files-found: error
+          retention-days: 7
       - name: Save APKs
         uses: actions/upload-artifact@v4
         with:
