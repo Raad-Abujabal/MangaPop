@@ -29,6 +29,7 @@ import android.view.WindowManager
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.raad.mangatranslator.MainActivity
+import com.raad.mangatranslator.engine.PageTrace
 import com.raad.mangatranslator.engine.CompletionLease
 import com.raad.mangatranslator.engine.OcrEngine
 import com.raad.mangatranslator.engine.OcrResult
@@ -315,12 +316,34 @@ class ScreenCaptureService : Service() {
     // SupervisorJob prevents unexpected child failures from cancelling the service scope
     private val serviceScope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob() + exceptionHandler)
 
+    private var lastSignalNs = 0L
+    private var activeTrace: PageTrace? = null
+
+    fun notePageSignal(eventTimeMs: Long) {
+        val dispatchMs = (android.os.SystemClock.uptimeMillis() - eventTimeMs).coerceIn(0L, 60_000L)
+        lastSignalNs = System.nanoTime() - dispatchMs * 1_000_000
+    }
+
+    private fun renderMeasured(bubbles: List<TranslatedBubble>, complete: Boolean) {
+        val trace = activeTrace ?: return
+        if (trace.generation != currentGeneration.get()) return
+        val start = System.nanoTime()
+        ghostOverlay?.updateMeasured(bubbles) { count ->
+            if (trace.generation == currentGeneration.get()) trace.draw(complete, count)
+        }
+        trace.record("layout", start, "count=${bubbles.size}")
+    }
+
     private val coordinator: TranslationPipelineCoordinator by lazy {
         TranslationPipelineCoordinator(
             scope = serviceScope,
             renderer = object : TranslationRenderer {
                 override fun renderBubbles(bubbles: List<TranslatedBubble>) {
                     ghostOverlay?.updateBubbles(bubbles)
+                }
+
+                override fun renderResult(bubbles: List<TranslatedBubble>, complete: Boolean) {
+                    renderMeasured(bubbles, complete)
                 }
 
                 override fun clearOverlay() {
@@ -827,10 +850,15 @@ class ScreenCaptureService : Service() {
             return PipelineResult.TransientFailure()
         }
 
+        val startNs = System.nanoTime()
+        val trace = PageTrace(gen, lastSignalNs.takeIf { it > 0 && startNs - it < 2_000_000_000L } ?: startNs)
+        lastSignalNs = 0L
+        activeTrace = trace
+        trace.record("detect", trace.eventNanos)
         val startedAt = android.os.SystemClock.elapsedRealtime()
         floatingPill?.setTranslating(true)
         try {
-            return executePipelineInternal(gen)
+            return withContext(trace) { executePipelineInternal(gen) }
         } finally {
             Log.i("MangaPopPerf", "gen=$gen stage=pipeline elapsed_ms=${android.os.SystemClock.elapsedRealtime() - startedAt}")
             floatingPill?.setTranslating(false)
@@ -873,6 +901,7 @@ class ScreenCaptureService : Service() {
             return PipelineResult.TransientFailure()
         }
 
+        val prepStart = System.nanoTime()
         // Safe zone cropping with strict boundary checks
         val topCropPx = (snapH * (snapTopPercent / 100f)).toInt()
         val bottomCropPx = (snapH * (snapBottomPercent / 100f)).toInt()
@@ -895,6 +924,7 @@ class ScreenCaptureService : Service() {
         if (croppedBitmap !== fullBitmap && !fullBitmap.isRecycled) fullBitmap.recycle()
 
         // Multi-point visual difference detection with dHash, regional luminances, and 32x32 fine grid
+        val hashStart = System.nanoTime()
         val signature = try {
             withContext(Dispatchers.Default) {
                 computeVisualSignature(
@@ -911,6 +941,8 @@ class ScreenCaptureService : Service() {
             throw e
         }
 
+        activeTrace?.record("fingerprint", hashStart)
+        activeTrace?.record("image_prep", prepStart)
         if (hasBubbles && signature.isVisuallyIdentical(lastFrameSignature)) {
             croppedBitmap.recycle()
             Log.d(TAG, "Screen content visually unchanged, skipping re-OCR to prevent flicker.")
@@ -922,7 +954,7 @@ class ScreenCaptureService : Service() {
         frameReplayCache.findMatch(signature)?.let { cachedBubbles ->
             croppedBitmap.recycle()
             lastFrameSignature = signature
-            Log.d(TAG, "Restored ${cachedBubbles.size} bubbles from instant FrameReplayCache (0ms)")
+            activeTrace?.record("page_cache", prepStart, "count=${cachedBubbles.size}")
             return PipelineResult.Success(cachedBubbles, signature.dHash, hasPartialFailures = false)
         }
 
@@ -975,6 +1007,7 @@ class ScreenCaptureService : Service() {
                     }
                     if (geminiResults != null && geminiResults.isNotEmpty()) {
                         // Enrich Gemini bounding boxes with local speech balloon cavity & color analysis
+                        val enrichStart = System.nanoTime()
                         val enriched = withContext(Dispatchers.Default) {
                             geminiResults.map { b ->
                                 if (!croppedBitmap.isRecycled) {
@@ -1000,6 +1033,7 @@ class ScreenCaptureService : Service() {
                             }
                         }
                         lastFrameSignature = signature
+                        activeTrace?.record("enrich", enrichStart)
                         frameReplayCache.put(signature, enriched)
                         return PipelineResult.Success(enriched, signature.dHash, hasPartialFailures = false)
                     }

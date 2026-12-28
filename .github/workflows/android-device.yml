@@ -24,7 +24,7 @@ jobs:
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-34' 'build-tools;34.0.0'
       - name: Run tests and assemble both build types
-        run: bash gradlew --no-daemon --console=plain --continue testDebugUnitTest assembleDebug assembleRelease
+        run: bash gradlew --no-daemon --console=plain --continue -PdeviceBuild=true testDebugUnitTest assembleDebug assembleRelease
       - name: Save Android test results
         if: always()
         uses: actions/upload-artifact@v4
@@ -32,10 +32,19 @@ jobs:
           name: test-results
           path: app/build/test-results/testDebugUnitTest/*.xml
           retention-days: 7
+      - name: Verify isolated non-debuggable release
+        run: |
+          apk=app/build/outputs/apk/release/app-release.apk
+          tools="$ANDROID_HOME/build-tools/34.0.0"
+          "$tools/apksigner" verify --verbose --print-certs "$apk"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging"
+          grep "package: name='com.raad.mangatranslator.perf'" "$RUNNER_TEMP/badging"
+          if grep -q application-debuggable "$RUNNER_TEMP/badging"; then exit 1; fi
+          sha256sum "$apk"
       - name: Save APKs
         uses: actions/upload-artifact@v4
         with:
           name: mangapop-apks
-          path: app/build/outputs/apk/*/*.apk
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 7

@@ -85,6 +85,8 @@ class TranslationEngine(
         internal val COALESCE_SPLIT_REGEX = Regex("""\s*\|\|\|MP_SEP\|\|\|\s*""")
     }
 
+    private val googleCalls = httpClient.instrumented()
+    private val geminiCalls = geminiClient.instrumented()
     private val gson = Gson()
     private val requestSemaphore = Semaphore(MAX_CONCURRENT_REQUESTS)
 
@@ -327,6 +329,7 @@ class TranslationEngine(
             else missing.getOrPut(text) { mutableListOf() }.add(i)
         }
         if (missing.isNotEmpty()) {
+            val prep = System.nanoTime()
             val payload = JsonObject().apply {
                 add("contents", JsonArray().apply { add(JsonObject().apply {
                     add("parts", JsonArray().apply { add(JsonObject().apply {
@@ -340,7 +343,9 @@ class TranslationEngine(
                 .header("x-goog-api-key", apiKey.trim())
                 .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .build()
-            val translated = executeGeminiTextCall(request, missing.size) ?: return@withContext null
+            val trace = kotlin.coroutines.coroutineContext[PageTrace]
+            trace?.record("request_prep", prep, "provider=gemini_text")
+            val translated = executeGeminiTextCall(request.measured(trace, "gemini_text"), missing.size) ?: return@withContext null
             synchronized(cacheLock) {
                 for ((index, item) in missing.entries.withIndex()) {
                     val value = translated[index]
@@ -356,7 +361,7 @@ class TranslationEngine(
 
     private suspend fun executeGeminiTextCall(request: Request, expectedCount: Int): List<String>? =
         suspendCancellableCoroutine { continuation ->
-            val call = geminiClient.newCall(request)
+            val call = geminiCalls.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
@@ -367,12 +372,15 @@ class TranslationEngine(
                         if (!continuation.isActive) return
                         val result = try {
                             if (!res.isSuccessful) null else {
-                                val root = JsonParser.parseString(res.body?.string() ?: "").asJsonObject
+                                val body = res.body?.string() ?: ""
+                                val parseStart = System.nanoTime()
+                                val root = JsonParser.parseString(body).asJsonObject
                                 val parts = root.getAsJsonArray("candidates")[0].asJsonObject
                                     .getAsJsonObject("content").getAsJsonArray("parts")
                                 val raw = parts.mapNotNull { it.asJsonObject.get("text")?.asString }.joinToString("").trim()
                                 val array = JsonParser.parseString(raw).asJsonArray
                                 val values = array.map { if (it.isJsonPrimitive && it.asJsonPrimitive.isString) it.asString.trim() else "" }
+                                continuation.context[PageTrace]?.record("parse", parseStart, "provider=gemini_text")
                                 if (values.size == expectedCount && values.all { it.isNotEmpty() }) values else null
                             }
                         } catch (_: Exception) { null }
@@ -468,6 +476,7 @@ class TranslationEngine(
         sourceLang: String,
         targetLang: String
     ): String? = suspendCancellableCoroutine { continuation ->
+        val prep = System.nanoTime()
         val encodedQuery = URLEncoder.encode(text, "UTF-8")
         val sl = if (sourceLang.isBlank()) "auto" else sourceLang.lowercase()
         val url = "$gtxBaseUrl/translate_a/single?client=gtx&sl=$sl&tl=$targetLang&dt=t&q=$encodedQuery"
@@ -477,7 +486,9 @@ class TranslationEngine(
             .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
             .build()
 
-        val call = httpClient.newCall(request)
+        val trace = continuation.context[PageTrace]
+        trace?.record("request_prep", prep, "provider=gtx")
+        val call = googleCalls.newCall(request.measured(trace, "gtx"))
 
         continuation.invokeOnCancellation {
             call.cancel()
@@ -510,6 +521,7 @@ class TranslationEngine(
                             return
                         }
 
+                        val parseStart = System.nanoTime()
                         val jsonElement = JsonParser.parseString(bodyString)
                         if (jsonElement.isJsonArray) {
                             val rootArray = jsonElement.asJsonArray
@@ -526,6 +538,7 @@ class TranslationEngine(
                                     }
                                 }
                                 val result = sb.toString().trim()
+                                trace?.record("parse", parseStart, "provider=gtx")
                                 continuation.resume(if (result.isNotEmpty()) result else null)
                                 return
                             }
@@ -573,6 +586,7 @@ class TranslationEngine(
         val imgHeight = bitmap.height
         if (imgWidth <= 0 || imgHeight <= 0) return@withContext null
 
+        val prep = System.nanoTime()
         bitmapLease?.retain()
         val base64Image = try {
             withContext(Dispatchers.Default) encodeBlock@{
@@ -644,7 +658,9 @@ class TranslationEngine(
             .post(body)
             .build()
 
-        executeCancellableGeminiCall(request, imgWidth, imgHeight, topOffsetPx)
+        val trace = kotlin.coroutines.coroutineContext[PageTrace]
+        trace?.record("request_prep", prep, "provider=vision")
+        executeCancellableGeminiCall(request.measured(trace, "vision"), imgWidth, imgHeight, topOffsetPx)
     }
 
     private suspend fun executeCancellableGeminiCall(
@@ -653,7 +669,7 @@ class TranslationEngine(
         height: Int,
         topOffsetPx: Int
     ): List<TranslatedBubble>? = suspendCancellableCoroutine { continuation ->
-        val call = geminiClient.newCall(request)
+        val call = geminiCalls.newCall(request)
 
         continuation.invokeOnCancellation {
             call.cancel()
@@ -682,7 +698,9 @@ class TranslationEngine(
 
                     try {
                         val bodyString = res.body?.string() ?: ""
+                        val parseStart = System.nanoTime()
                         val results = parseAndValidateGeminiResponse(bodyString, width, height, topOffsetPx)
+                        continuation.context[PageTrace]?.record("parse", parseStart, "provider=vision")
                         continuation.resume(results)
                     } catch (e: Exception) {
                         if (continuation.isActive) {

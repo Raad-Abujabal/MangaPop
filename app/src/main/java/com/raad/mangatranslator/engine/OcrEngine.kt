@@ -427,6 +427,8 @@ class OcrEngine {
         val scaledWidth = max(10, (bitmap.width * scale).roundToInt())
         val scaledHeight = max(10, (bitmap.height * scale).roundToInt())
 
+        val trace = kotlin.coroutines.coroutineContext[PageTrace]
+        val begin = System.nanoTime()
         nativePermit.acquire()
         var taskBitmap: Bitmap? = null
         var registered = false
@@ -458,7 +460,10 @@ class OcrEngine {
                 Bitmap.createScaledBitmap(bitmap, scaledWidth, scaledHeight, true)
             }
             taskBitmap = scaled
-            processImageCancellable(recognizer, scaled, finishNative)
+            trace?.record("ocr_prepare", begin)
+            val ocrStart = System.nanoTime()
+            try { processImageCancellable(recognizer, scaled, finishNative) }
+            finally { trace?.record("ocr", ocrStart) }
         } catch (e: CancellationException) {
             if (!registered) {
                 finishNative()
@@ -470,6 +475,7 @@ class OcrEngine {
         }
         if (isClosed.get()) return OcrResult.Failure(IllegalStateException("OCR engine closed"))
         return run {
+            val groupingStart = System.nanoTime()
             val candidates = mutableListOf<BubbleCandidate>()
             val invScale = 1f / scale
             val isRtl = (readingMode == "manga" || language.lowercase() in listOf("ja", "japanese", "zh", "chinese", "ko", "korean"))
@@ -602,6 +608,7 @@ class OcrEngine {
                 }
             }
 
+            trace?.record("grouping", groupingStart, "count=${candidates.size}")
             if (candidates.isEmpty()) {
                 OcrResult.Empty
             } else {

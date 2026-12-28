@@ -24,6 +24,7 @@ sealed class PipelineResult {
 
 interface TranslationRenderer {
     fun renderBubbles(bubbles: List<TranslatedBubble>)
+    fun renderResult(bubbles: List<TranslatedBubble>, complete: Boolean) = renderBubbles(bubbles)
     fun clearOverlay()
 }
 
@@ -230,7 +231,7 @@ class TranslationPipelineCoordinator(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        log("Unhandled exception inside fetcher for gen=$gen: ${e.message}")
+                        log("Unhandled exception inside fetcher for gen=$gen: ${e.javaClass.simpleName}")
                         PipelineResult.TransientFailure(e)
                     }
 
@@ -241,7 +242,7 @@ class TranslationPipelineCoordinator(
                             is PipelineResult.Success -> {
                                 val renderStartedAt = android.os.SystemClock.elapsedRealtime()
                                 try {
-                                    renderer.renderBubbles(result.bubbles)
+                                    renderer.renderResult(result.bubbles, !result.hasPartialFailures)
                                 } finally {
                                     android.util.Log.i("MangaPopPerf", "gen=$gen stage=render_submit elapsed_ms=${android.os.SystemClock.elapsedRealtime() - renderStartedAt}")
                                 }

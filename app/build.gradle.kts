@@ -22,6 +22,12 @@ android {
             applicationIdSuffix = ".diagnostics"
         }
         release {
+            // A separate, non-debuggable installation when the original signing key is unavailable.
+            // Normal release builds keep their existing application ID and production signing flow.
+            if (providers.gradleProperty("deviceBuild").orNull == "true") {
+                applicationIdSuffix = ".perf"
+                signingConfig = signingConfigs.getByName("debug")
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

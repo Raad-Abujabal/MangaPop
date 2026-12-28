@@ -208,9 +208,18 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
     @Suppress("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent?): Boolean = false
 
+    private var afterDraw: ((Int) -> Unit)? = null
+
+    fun updateMeasured(value: List<TranslatedBubble>, callback: (Int) -> Unit) {
+        afterDraw = callback
+        updateBubbles(value)
+        invalidate()
+    }
+
     fun updateBubbles(newBubbles: List<TranslatedBubble>) {
         fadeAnimator?.cancel()
         if (newBubbles.isEmpty()) {
+            afterDraw = null
             bubbles.clear()
             renderableBubbles.clear()
             currentAlpha = 1f
@@ -261,6 +270,7 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
     }
 
     fun clearImmediately() {
+        afterDraw = null
         fadeAnimator?.cancel()
         fadeAnimator = null
         bubbles.clear()
@@ -601,6 +611,9 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
         if (needsLayer) {
             canvas.restoreToCount(saveCount)
         }
+        val done = afterDraw
+        afterDraw = null
+        done?.invoke(renderableBubbles.size)
     }
 
     private fun buildStaticLayout(
@@ -628,6 +641,7 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
+        afterDraw = null
         super.onDetachedFromWindow()
         fadeAnimator?.cancel()
         fadeAnimator = null

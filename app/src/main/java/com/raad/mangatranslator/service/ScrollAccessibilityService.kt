@@ -145,6 +145,7 @@ class ScrollAccessibilityService : AccessibilityService() {
 
         when (event.eventType) {
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
+                ScreenCaptureService.instance?.notePageSignal(event.eventTime)
                 if (!isScrolling) {
                     isScrolling = true
                     ScreenCaptureService.instance?.onScrollStarted()
@@ -158,6 +159,7 @@ class ScrollAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 // Page turn, tab switch, chapter navigation
                 if (isScrolling) return
+                ScreenCaptureService.instance?.notePageSignal(event.eventTime)
                 ScreenCaptureService.instance?.invalidateContent(clearOverlay = true)
                 handler.removeCallbacks(contentChangeRunnable)
                 handler.postDelayed(contentChangeRunnable, WINDOW_STATE_SETTLE_DELAY_MS)
@@ -211,6 +213,7 @@ class ScrollAccessibilityService : AccessibilityService() {
                     bottomDeadZonePercent = bottomDeadZone
                 )
                 if (!isRelevant) return
+                svc?.notePageSignal(event.eventTime)
 
                 // Debounce in-page content changes: do NOT cancel an in-flight OCR/translation job
                 // on every noisy DOM mutation; let `contentChangeRunnable` invalidate and capture
