@@ -1,0 +1,89 @@
+name: Verify the offline Windows updater
+on:
+  push:
+    branches: [perf/infinix-2.1.0]
+    paths: ['.github/workflows/publish-windows-2.1.0.yml', 'tools/windows-update/**']
+permissions: {}
+concurrency: windows-update-2-1-0
+env:
+  GH_REPO: Raad-Abujabal/MangaPop
+  APK_SHA: 18049016fde6f39d11b14f974e9cb4e76303f82d465af6f895f1a7bd99237667
+jobs:
+  windows:
+    if: github.repository == 'Raad-Abujabal/MangaPop'
+    runs-on: windows-2022
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Pin the released Android payload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release download v2.1.0 -p MangaPop-v2.1.0.apk
+          if ((Get-FileHash MangaPop-v2.1.0.apk).Hash -ne $env:APK_SHA) { throw 'APK hash mismatch' }
+      - name: Compile GUI and verify update guards using a disposable certificate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          $common = @('/nologo','/optimize+','/platform:x64','/codepage:65001','/resource:MangaPop-v2.1.0.apk,MangaPop.apk','tools/windows-update/VerifiedApk.cs','tools/windows-update/Phone.cs')
+          New-Item -ItemType Directory out | Out-Null
+          & $csc /target:winexe /out:out/MangaPop-Update-2.1.0.exe @common tools/windows-update/Updater.cs
+          if ($LASTEXITCODE) { throw 'Compilation of the updater failed' }
+          & $csc /target:exe /out:Check.exe @common tools/windows-update/Check.cs
+          if ($LASTEXITCODE) { throw 'Compilation of the independent exercise failed' }
+          $env:TEST_PASS=[guid]::NewGuid().ToString('N')
+          $p12=Join-Path $env:RUNNER_TEMP 'disposable.p12'
+          try {
+            keytool -genkeypair -keyalg RSA -keysize 3072 -validity 1 -alias fixture -storetype PKCS12 -keystore $p12 -dname "CN=Disposable fixture" -storepass:env TEST_PASS -keypass:env TEST_PASS -noprompt
+            if ($LASTEXITCODE) { throw 'Test identity error' }
+            .\Check.exe $p12 out/check.apk out/cert.txt
+            if ($LASTEXITCODE) { throw 'Offline signing or mock checks failed' }
+          } finally {
+            Remove-Item Env:TEST_PASS -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $p12) { Remove-Item -LiteralPath $p12 }
+          }
+          git archive --format=zip --prefix=windows-source/ -o out/MangaPop-Update-2.1.0-source.zip HEAD tools/windows-update .github/workflows/publish-windows-2.1.0.yml
+          if ($LASTEXITCODE) { throw 'Source archive failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-verified-candidate
+          path: out/
+          if-no-files-found: error
+          retention-days: 1
+  verify:
+    needs: windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-verified-candidate
+      - name: Check Android v2 and a matching signing certificate with the Android SDK
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          "$tools/apksigner" verify --min-sdk-version 26 --verbose --print-certs check.apk | tee verification.txt
+          grep -Ei 'v2 scheme.*true' verification.txt
+          grep -Fi "$(cat cert.txt)" verification.txt
+          "$tools/aapt" dump badging check.apk > info.txt
+          grep -F "package: name='com.raad.mangatranslator.perf' versionCode='27' versionName='2.1.0'" info.txt
+          sha256sum MangaPop-Update-2.1.0.exe MangaPop-Update-2.1.0-source.zip > Windows-SHA256SUMS.txt
+      - name: Attach Windows files to the existing preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GH_REPO/releases/tags/v2.1.0 --jq '.assets[] | select(.name == "MangaPop-v2.1.0.apk") | .digest')" = "sha256:$APK_SHA"
+          gh release upload v2.1.0 MangaPop-Update-2.1.0.exe MangaPop-Update-2.1.0-source.zip Windows-SHA256SUMS.txt
+          gh release download v2.1.0 -p 'MangaPop-Update-2.1.0*' -D verified
+          (cd verified && sha256sum -c ../Windows-SHA256SUMS.txt)
