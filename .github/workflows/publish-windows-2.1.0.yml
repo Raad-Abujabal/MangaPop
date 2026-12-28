@@ -31,18 +31,18 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-          $common = @('/nologo','/optimize+','/platform:x64','/codepage:65001','/resource:MangaPop-v2.1.0.apk,MangaPop.apk','tools/windows-update/VerifiedApk.cs','tools/windows-update/Phone.cs')
+          $common = @('/nologo','/optimize+','/platform:x64','/codepage:65001','/resource:MangaPop-v2.1.0.apk,MangaPop.apk','tools\windows-update\VerifiedApk.cs','tools\windows-update\Phone.cs')
           New-Item -ItemType Directory out | Out-Null
-          & $csc /target:winexe /out:out/MangaPop-Update-2.1.0.exe @common tools/windows-update/Updater.cs
+          & $csc /target:winexe /out:out\MangaPop-Update-2.1.0.exe @common tools\windows-update\Updater.cs
           if ($LASTEXITCODE) { throw 'Compilation of the updater failed' }
-          & $csc /target:exe /out:Check.exe @common tools/windows-update/Check.cs
+          & $csc /target:exe /out:Check.exe @common tools\windows-update\Check.cs
           if ($LASTEXITCODE) { throw 'Compilation of the independent exercise failed' }
           $env:TEST_PASS=[guid]::NewGuid().ToString('N')
           $p12=Join-Path $env:RUNNER_TEMP 'disposable.p12'
           try {
             keytool -genkeypair -keyalg RSA -keysize 3072 -validity 1 -alias fixture -storetype PKCS12 -keystore $p12 -dname "CN=Disposable fixture" -storepass:env TEST_PASS -keypass:env TEST_PASS -noprompt
             if ($LASTEXITCODE) { throw 'Test identity error' }
-            .\Check.exe $p12 out/check.apk out/cert.txt
+            .\Check.exe $p12 out\check.apk out\cert.txt
             if ($LASTEXITCODE) { throw 'Offline signing or mock checks failed' }
           } finally {
             Remove-Item Env:TEST_PASS -ErrorAction SilentlyContinue
