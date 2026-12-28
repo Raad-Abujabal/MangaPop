@@ -930,51 +930,64 @@ class ScreenCaptureService : Service() {
                 }
                 try {
                     val visionStartedAt = android.os.SystemClock.elapsedRealtime()
-                    val geminiResults = try { translationEngine.translateWithGeminiVision(
-                        croppedBitmap,
-                        safeTop,
-                        geminiKey,
-                        readingMode,
-                        bitmapLease = geminiLease
-                    ) } finally {
-                        Log.i("MangaPopPerf", "gen=$gen stage=gemini_vision elapsed_ms=${android.os.SystemClock.elapsedRealtime() - visionStartedAt}")
-                    }
-                    if (geminiResults != null && geminiResults.isNotEmpty()) {
-                        // Enrich Gemini bounding boxes with local speech balloon cavity & color analysis
-                        val enrichStart = System.nanoTime()
-                        val enriched = withContext(Dispatchers.Default) {
-                            geminiResults.map { b ->
-                                if (!croppedBitmap.isRecycled) {
-                                    val analysis = ocrEngine.analyzeBubbleAndCavity(
-                                        bitmap = croppedBitmap,
-                                        left = b.bounds.left,
-                                        top = (b.bounds.top - safeTop).coerceAtLeast(0),
-                                        right = b.bounds.right,
-                                        bottom = (b.bounds.bottom - safeTop).coerceAtMost(croppedBitmap.height),
-                                        topOffsetPx = safeTop,
-                                        expandCavity = readingMode != "novel"
-                                    )
-                                    b.copy(
-                                        backgroundColor = analysis.backgroundColor,
-                                        textColor = analysis.textColor,
-                                        cavityLeft = analysis.cavityLeft,
-                                        cavityTop = analysis.cavityTop,
-                                        cavityRight = analysis.cavityRight,
-                                        cavityBottom = analysis.cavityBottom,
-                                        isUniformBalloon = analysis.isUniformBalloon
-                                    )
-                                } else b
+                    val enriched = mutableListOf<TranslatedBubble>()
+                    suspend fun enrichNew(items: List<TranslatedBubble>) {
+                        val start = System.nanoTime()
+                        if (items.size <= enriched.size) return
+                        val offset = enriched.size
+                        val extra = withContext(Dispatchers.Default) {
+                            items.drop(offset).map { b ->
+                                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                val analysis = ocrEngine.analyzeBubbleAndCavity(
+                                    bitmap = croppedBitmap, left = b.bounds.left,
+                                    top = (b.bounds.top - safeTop).coerceAtLeast(0),
+                                    right = b.bounds.right,
+                                    bottom = (b.bounds.bottom - safeTop).coerceAtMost(croppedBitmap.height),
+                                    topOffsetPx = safeTop, expandCavity = mode != "novel"
+                                )
+                                b.copy(
+                                    backgroundColor = analysis.backgroundColor,
+                                    textColor = analysis.textColor,
+                                    cavityLeft = analysis.cavityLeft, cavityTop = analysis.cavityTop,
+                                    cavityRight = analysis.cavityRight, cavityBottom = analysis.cavityBottom,
+                                    isUniformBalloon = analysis.isUniformBalloon
+                                )
                             }
                         }
-                        lastFrameSignature = signature
-                        activeTrace?.record("enrich", enrichStart)
-                        frameReplayCache.put(signature, enriched)
-                        return PipelineResult.Success(enriched, signature.dHash, hasPartialFailures = false)
+                        enriched.addAll(extra)
+                        trace.record("enrich", start, "count=${extra.size}")
                     }
+                    val results = try {
+                        translationEngine.translateWithGeminiVision(
+                            croppedBitmap, safeTop, geminiKey, mode, bitmapLease = geminiLease
+                        ) { preview ->
+                            withContext(Dispatchers.Main.immediate) {
+                                if (gen == currentGeneration.get()) {
+                                    enrichNew(preview)
+                                    if (gen == currentGeneration.get()) renderMeasured(enriched.toList(), false)
+                                }
+                            }
+                        }
+                    } finally {
+                        Log.i("MangaPopPerf", "gen=$gen stage=gemini_vision elapsed_ms=${android.os.SystemClock.elapsedRealtime() - visionStartedAt}")
+                    }
+                    if (results != null) {
+                        if (results.isEmpty()) {
+                            ghostOverlay?.clearImmediately()
+                            return PipelineResult.NoTextOnPage
+                        }
+                        enrichNew(results)
+                        if (gen != currentGeneration.get()) return PipelineResult.TransientFailure()
+                        lastFrameSignature = signature
+                        val complete = enriched.toList()
+                        frameReplayCache.put(signature, complete)
+                        return PipelineResult.Success(complete, signature.dHash)
+                    }
+                    if (enriched.isNotEmpty()) ghostOverlay?.clearImmediately()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.w(TAG, "Gemini vision failed (${e.message}), falling back to local OCR")
+                    Log.w(TAG, "Gemini vision failed (${e.javaClass.simpleName}), falling back to local OCR")
                 }
             }
 
