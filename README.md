@@ -1,18 +1,16 @@
 # MangaPop
 
-MangaPop is an experimental Android project by Raad Abujabal that explores translating text displayed on the screen, including manga and other reading material. It was developed with the assistance of AI tools.
+MangaPop is a free, open-source Android app by Raad Abujabal for translating manga and other reading material directly on the screen. It was developed with the assistance of AI tools.
 
-This is a work in progress. Improving speed, stability and the quality and placement of live translations remains an ongoing challenge. Translation results vary, and the project is not presented as a finished product.
+## Download MangaPop 2.1.0
 
-## 2.1.0 performance preview
+- [Android APK](https://github.com/Raad-Abujabal/MangaPop/releases/download/v2.1.0/MangaPop-v2.1.0.apk)
+- [Windows update utility](https://github.com/Raad-Abujabal/MangaPop/releases/download/v2.1.0/MangaPop-Update-2.1.0.exe)
+- [Release notes and source archives](https://github.com/Raad-Abujabal/MangaPop/releases/tag/v2.1.0)
 
-[Download the 2.1.0 preview](https://github.com/Raad-Abujabal/MangaPop/releases/tag/v2.1.0). The APK is for fresh installations. Locally signed installations must use their existing key for updates.
+Android 8 or later. The downloadable APK is signed with the CI test certificate and uses a separate application ID; it is intended for fresh installations. Existing locally signed installations need the same local signing identity for in-place updates. Do not uninstall an existing copy to resolve a signing conflict.
 
-This branch contains the [performance changes](CHANGELOG.md) and [benchmark protocol](BENCHMARK.md). Test builds use their own application ID. Keep the original signing identity when updating a device. The older release link below is retained for reference.
-
-## Previous download
-
-[Download the experimental Android APK](https://github.com/Raad-Abujabal/MangaPop/releases/tag/v1.8.0-preview). This debug build may not update an installation signed with a different key.
+See the [changelog](CHANGELOG.md), [performance report](PERFORMANCE_REPORT.md) and [benchmark protocol](BENCHMARK.md). Translation quality and speed depend on the provider, network and page content. The project remains under active development.
 
 ## What is in this version
 
@@ -26,7 +24,7 @@ Screen capture and accessibility features require Android permissions. Depending
 
 ## Built with
 
-Kotlin, Android SDK, Gradle, Google ML Kit, OkHttp and Gson. This branch declares version 2.1.0, minimum Android 8.0 (API 26), and compile SDK 34.
+Kotlin, Android SDK, Gradle, Google ML Kit, OkHttp and Gson. The project declares version 2.1.0, minimum Android 8.0 (API 26), and compile SDK 34.
 
 ## Build
 
@@ -40,7 +38,7 @@ On Windows, use `gradlew.bat` instead. Gradle may need network access to downloa
 
 ## Project story
 
-I started MangaPop to explore a more convenient way to read and translate manga on Android. It is a personal experiment, and I am still working on improving performance and resolving live translation challenges. The project was developed with assistance from AI.
+I started MangaPop to explore a more convenient way to read and translate manga on Android. It is an open-source project, and I am continuing to improve performance and live translation quality. The project was developed with assistance from AI.
 
 ## License
 
