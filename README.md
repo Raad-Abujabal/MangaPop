@@ -4,7 +4,9 @@ MangaPop is an experimental Android project by Raad Abujabal that explores trans
 
 This is a work in progress. Improving speed, stability and the quality and placement of live translations remains an ongoing challenge. Translation results vary, and the project is not presented as a finished product.
 
-## 2.1.0 device test branch
+## 2.1.0 performance preview
+
+[Download the 2.1.0 preview](https://github.com/Raad-Abujabal/MangaPop/releases/tag/v2.1.0). The APK is for fresh installations. Locally signed installations must use their existing key for updates.
 
 This branch contains the [performance changes](CHANGELOG.md) and [benchmark protocol](BENCHMARK.md). Test builds use their own application ID. Keep the original signing identity when updating a device. The older release link below is retained for reference.
 
@@ -24,7 +26,7 @@ Screen capture and accessibility features require Android permissions. Depending
 
 ## Built with
 
-Kotlin, Android SDK, Gradle, Google ML Kit, OkHttp and Gson. The source declares version 1.8.0, minimum Android 8.0 (API 26), and compile SDK 34.
+Kotlin, Android SDK, Gradle, Google ML Kit, OkHttp and Gson. This branch declares version 2.1.0, minimum Android 8.0 (API 26), and compile SDK 34.
 
 ## Build
 

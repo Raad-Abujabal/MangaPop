@@ -3,6 +3,10 @@ on:
   push:
     branches:
       - perf/infinix-2.1.0
+    paths-ignore:
+      - '.github/workflows/publish-*.yml'
+      - 'tools/windows-update/**'
+      - '**/*.md'
   workflow_dispatch:
 permissions:
   contents: read
