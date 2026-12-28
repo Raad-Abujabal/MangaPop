@@ -11,8 +11,8 @@ android {
         applicationId = "com.raad.mangatranslator"
         minSdk = 26
         targetSdk = 34
-        versionCode = 26
-        versionName = "2.0.1"
+        versionCode = 27
+        versionName = "2.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -17,9 +17,8 @@ class ScrollAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val TAG = "ScrollAccessibility"
-        private const val SCROLL_SETTLE_DELAY_MS = 160L
-        private const val WINDOW_STATE_SETTLE_DELAY_MS = 280L
-        private const val CONTENT_CHANGE_DEBOUNCE_MS = 380L
+        private const val WINDOW_STATE_SETTLE_DELAY_MS = 180L
+        private const val CONTENT_CHANGE_DEBOUNCE_MS = 180L
 
         @Volatile
         var isServiceRunning = false
@@ -103,7 +102,7 @@ class ScrollAccessibilityService : AccessibilityService() {
 
     @Volatile
     private var isScrolling = false
-    private var lastContentChangeTime = 0L
+    private val motion = MotionWindow()
 
     private val scrollStopRunnable = Runnable {
         isScrolling = false
@@ -112,7 +111,6 @@ class ScrollAccessibilityService : AccessibilityService() {
 
     private val contentChangeRunnable = Runnable {
         if (!isScrolling) {
-            lastContentChangeTime = SystemClock.uptimeMillis()
             ScreenCaptureService.instance?.onContentChanged(clearOverlay = false)
         }
     }
@@ -137,7 +135,7 @@ class ScrollAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null) return
+        if (event == null || ScreenCaptureService.instance == null) return
 
         // Prevent self-triggering from our own overlay windows
         val pkg = event.packageName?.toString() ?: ""
@@ -152,8 +150,7 @@ class ScrollAccessibilityService : AccessibilityService() {
                 }
                 handler.removeCallbacks(scrollStopRunnable)
                 handler.removeCallbacks(contentChangeRunnable)
-                // 160ms after scrolling settles, trigger clean translation update
-                handler.postDelayed(scrollStopRunnable, SCROLL_SETTLE_DELAY_MS)
+                handler.postDelayed(scrollStopRunnable, motion.settle(event.eventTime))
             }
 
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
@@ -217,7 +214,7 @@ class ScrollAccessibilityService : AccessibilityService() {
 
                 // Debounce in-page content changes: do NOT cancel an in-flight OCR/translation job
                 // on every noisy DOM mutation; let `contentChangeRunnable` invalidate and capture
-                // once the page settles for 380ms.
+                // when the page settles.
                 handler.removeCallbacks(contentChangeRunnable)
                 handler.postDelayed(contentChangeRunnable, CONTENT_CHANGE_DEBOUNCE_MS)
             }

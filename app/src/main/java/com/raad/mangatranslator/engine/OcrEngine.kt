@@ -396,10 +396,13 @@ class OcrEngine {
         language: String, // "auto", "en", "ja", "ko", "zh"
         topOffsetPx: Int,
         readingMode: String = "novel", // "novel" or "manga"
-        recycleInputOnComplete: Boolean = false
+        recycleInputOnComplete: Boolean = false,
+        parentLease: CompletionLease? = null
     ): OcrResult {
+        parentLease?.retain()
         val lease = CompletionLease {
             if (recycleInputOnComplete && !bitmap.isRecycled) bitmap.recycle()
+            parentLease?.finish()
         }
         return try {
             withContext(Dispatchers.Default) {

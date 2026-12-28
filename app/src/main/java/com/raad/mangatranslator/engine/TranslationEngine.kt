@@ -85,6 +85,7 @@ class TranslationEngine(
         internal val COALESCE_SPLIT_REGEX = Regex("""\s*\|\|\|MP_SEP\|\|\|\s*""")
     }
 
+    internal val modelId get() = geminiModel
     private val googleCalls = httpClient.instrumented()
     private val geminiCalls = geminiClient.instrumented()
     private val gson = Gson()

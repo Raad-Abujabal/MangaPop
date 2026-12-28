@@ -76,7 +76,8 @@ data class FrameSignature(
     val dHash: Long,
     val regionLuminances: IntArray,
     val pixelHash: Long? = null,
-    val fineGridLuminances: IntArray? = null
+    val fineGridLuminances: IntArray? = null,
+    val exactDigest: String? = null
 ) {
     fun isVisuallyIdentical(other: FrameSignature?): Boolean {
         if (other == null) return false
@@ -84,6 +85,7 @@ data class FrameSignature(
             readingMode != other.readingMode || language != other.language) {
             return false
         }
+        if (exactDigest != null || other.exactDigest != null) return exactDigest == other.exactDigest
         if (regionLuminances.size != other.regionLuminances.size) return false
 
         // 1. Fast path: exact full-frame CRC match means zero pixels changed
@@ -241,12 +243,7 @@ data class FrameSignature(
     }
 }
 
-/**
- * Instant Frame Replay Cache (L0 Visual Page Cache):
- * Stores complete translated bubble lists indexed by perceptual `FrameSignature`.
- * When the user scrolls slightly up/down or flips back to a previously translated page/panel,
- * the overlay renders in 0ms without re-running ML Kit OCR or network requests!
- */
+/** Bounded replay of completed translations only. No screen pixels are retained. */
 class FrameReplayCache(private val maxPages: Int = 24) {
     private data class Entry(
         val signature: FrameSignature,
@@ -397,6 +394,11 @@ class ScreenCaptureService : Service() {
             enableSingleRequestCoalescing = true
         )
     }
+    private val pixels = ScreenPixels()
+    private data class Captured(val bitmap: Bitmap, val top: Int, val digest: String)
+    private val ocrPages = object : LinkedHashMap<String, OcrResult.Success>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, OcrResult.Success>) = size > 8
+    }
     private val frameReplayCache = FrameReplayCache(maxPages = 24)
 
     val isCapturing get() = coordinator.isCapturing
@@ -467,8 +469,9 @@ class ScreenCaptureService : Service() {
 
                     // Trigger immediate initial capture once session is ready
                     serviceScope.launch {
+                        // Android 14+ may already have delivered a visibility/resize capture.
                         delay(200)
-                        triggerCapture("initial_startup")
+                        if (currentGeneration.get() == 0L) triggerCapture("initial_startup")
                     }
                 }
             }
@@ -602,6 +605,7 @@ class ScreenCaptureService : Service() {
         }
 
         frameReplayCache.clear()
+        ocrPages.clear()
         coordinator.onResizeCompleted()
     }
 
@@ -714,6 +718,7 @@ class ScreenCaptureService : Service() {
                     if (coordinator.isActive.get()) {
                         lastFrameSignature = null
                         frameReplayCache.clear()
+                        ocrPages.clear()
                         Toast.makeText(this@ScreenCaptureService, "⚡ إعادة ترجمة الشاشة...", Toast.LENGTH_SHORT).show()
                         triggerCapture("floating_pill_force_refresh")
                     } else {
@@ -856,7 +861,6 @@ class ScreenCaptureService : Service() {
         activeTrace = trace
         trace.record("detect", trace.eventNanos)
         val startedAt = android.os.SystemClock.elapsedRealtime()
-        floatingPill?.setTranslating(true)
         try {
             return withContext(trace) { executePipelineInternal(gen) }
         } finally {
@@ -867,132 +871,62 @@ class ScreenCaptureService : Service() {
 
     private suspend fun executePipelineInternal(gen: Long): PipelineResult {
         val session = captureSession ?: return PipelineResult.TransientFailure()
-        val snapW = session.width
-        val snapH = session.height
-        val snapTopPercent = topDeadZonePercent
-        val snapBottomPercent = bottomDeadZonePercent
-
-        // Only hide overlay if it actually has visible bubbles on screen
-        val hasBubbles = ghostOverlay?.hasVisibleBubbles() == true
-        if (hasBubbles) {
-            ghostOverlay?.visibility = View.INVISIBLE
-            // Wait ~1 choreographer frame (16ms) so SurfaceFlinger composites the underlying app
-            // without our overlay before draining stale buffers and acquiring the fresh frame.
-            delay(16)
-            drainStaleFrames(session.imageReader)
+        val trace = checkNotNull(activeTrace)
+        val mode = readingMode
+        val language = selectedLanguage
+        val topPercent = topDeadZonePercent
+        val bottomPercent = bottomDeadZonePercent
+        val geminiKey = withContext(Dispatchers.IO) {
+            // Loading encrypted preferences, the persistent cache and clients never blocks the UI.
+            translationEngine
+            SecurePreferences.getGeminiApiKey(this@ScreenCaptureService).trim()
         }
-
-        val captureStartedAt = android.os.SystemClock.elapsedRealtime()
-        val fullBitmap: Bitmap?
-        try {
-            fullBitmap = captureScreenBitmap(session.imageReader, snapW, snapH)
+        val useGemini = geminiKey.length >= 20 && geminiKey.all { it.code in 33..126 }
+        val route = if (useGemini) "gemini_${translationEngine.modelId}" else "gtx"
+        val hadBubbles = ghostOverlay?.hasVisibleBubbles() == true
+        val captureStart = System.nanoTime()
+        val frame = try {
+            if (hadBubbles) {
+                drainStaleFrames(session.imageReader)
+                ghostOverlay?.visibility = View.INVISIBLE
+                delay(16)
+            }
+            captureScreenBitmap(session, topPercent, bottomPercent, trace)
         } finally {
-            Log.i("MangaPopPerf", "gen=$gen stage=capture elapsed_ms=${android.os.SystemClock.elapsedRealtime() - captureStartedAt}")
-            if (hasBubbles && coordinator.isActive.get() && !coordinator.isScrolling.get() && coordinator.isContentVisible.get()) {
-                ghostOverlay?.visibility = View.VISIBLE
-            }
-        }
+            if (hadBubbles) ghostOverlay?.visibility = View.VISIBLE
+            trace.record("capture", captureStart)
+        } ?: return PipelineResult.TransientFailure()
 
-        if (fullBitmap == null || gen != coordinator.currentGeneration.get()) {
-            fullBitmap?.recycle()
-            if (fullBitmap == null && gen == coordinator.currentGeneration.get()) {
-                Toast.makeText(this, "لم يصل إطار للشاشة. حرّك الصفحة ثم اضغط ترجمة.", Toast.LENGTH_SHORT).show()
-            }
-            return PipelineResult.TransientFailure()
-        }
-
-        val prepStart = System.nanoTime()
-        // Safe zone cropping with strict boundary checks
-        val topCropPx = (snapH * (snapTopPercent / 100f)).toInt()
-        val bottomCropPx = (snapH * (snapBottomPercent / 100f)).toInt()
-        val validHeight = max(100, snapH - topCropPx - bottomCropPx)
-
-        val safeTop = topCropPx.coerceIn(0, max(0, fullBitmap.height - 1))
-        val safeHeight = validHeight.coerceIn(1, fullBitmap.height - safeTop)
-        val safeWidth = snapW.coerceIn(1, fullBitmap.width)
-
-        var pendingCrop: Bitmap? = null
-        val croppedBitmap = try {
-            withContext(Dispatchers.Default) {
-                Bitmap.createBitmap(fullBitmap, 0, safeTop, safeWidth, safeHeight).also { pendingCrop = it }
-            }
-        } catch (e: Throwable) {
-            pendingCrop?.takeIf { it !== fullBitmap && !it.isRecycled }?.recycle()
-            if (!fullBitmap.isRecycled) fullBitmap.recycle()
-            throw e
-        }
-        if (croppedBitmap !== fullBitmap && !fullBitmap.isRecycled) fullBitmap.recycle()
-
-        // Multi-point visual difference detection with dHash, regional luminances, and 32x32 fine grid
-        val hashStart = System.nanoTime()
-        val signature = try {
-            withContext(Dispatchers.Default) {
-                computeVisualSignature(
-                    croppedBitmap,
-                    session.sessionId,
-                    croppedBitmap.width,
-                    croppedBitmap.height,
-                    readingMode,
-                    selectedLanguage
-                )
-            }
-        } catch (e: Throwable) {
-            if (!croppedBitmap.isRecycled) croppedBitmap.recycle()
-            throw e
-        }
-
-        activeTrace?.record("fingerprint", hashStart)
-        activeTrace?.record("image_prep", prepStart)
-        if (hasBubbles && signature.isVisuallyIdentical(lastFrameSignature)) {
-            croppedBitmap.recycle()
-            Log.d(TAG, "Screen content visually unchanged, skipping re-OCR to prevent flicker.")
-            return PipelineResult.ContentUnchanged
-        }
-
-        // Instant L0 Frame Replay Cache check: if user scrolled back to a recently translated frame,
-        // restore its translated bubbles in 0ms without re-running OCR or network calls!
-        frameReplayCache.findMatch(signature)?.let { cachedBubbles ->
-            croppedBitmap.recycle()
-            lastFrameSignature = signature
-            activeTrace?.record("page_cache", prepStart, "count=${cachedBubbles.size}")
-            return PipelineResult.Success(cachedBubbles, signature.dHash, hasPartialFailures = false)
-        }
-
-        var passedToOcr = false
-        val geminiLease = CompletionLease {
-            if (!passedToOcr && !croppedBitmap.isRecycled) {
-                try { croppedBitmap.recycle() } catch (ignored: Exception) {}
-            }
-        }
+        val croppedBitmap = frame.bitmap
+        val safeTop = frame.top
+        val signature = FrameSignature(
+            "${session.sessionId}|$safeTop|$route|ar", croppedBitmap.width, croppedBitmap.height,
+            mode, language, 0L, intArrayOf(), exactDigest = frame.digest
+        )
+        val geminiLease = CompletionLease { if (!croppedBitmap.isRecycled) croppedBitmap.recycle() }
         return try {
-            if (gen != coordinator.currentGeneration.get() || !coordinator.isActive.get()) {
-                return PipelineResult.TransientFailure()
+            if (gen != currentGeneration.get() || captureSession !== session) return PipelineResult.TransientFailure()
+            if (hadBubbles && signature.isVisuallyIdentical(lastFrameSignature)) {
+                trace.record("unchanged", captureStart)
+                return PipelineResult.ContentUnchanged
             }
-
-            val geminiKey = withContext(Dispatchers.IO) {
-                SecurePreferences.getGeminiApiKey(this@ScreenCaptureService).trim()
+            val lookup = System.nanoTime()
+            frameReplayCache.findMatch(signature)?.let { cached ->
+                lastFrameSignature = signature
+                trace.record("page_cache", lookup, "count=${cached.size}")
+                return PipelineResult.Success(cached)
             }
-            if (geminiKey.length >= 20 && geminiKey.all { it.code in 33..126 }) {
+            // Never show an old page's translations while a different frame is being processed.
+            if (hadBubbles && lastFrameSignature != null) ghostOverlay?.clearImmediately()
+            lastFrameSignature = null
+            floatingPill?.setTranslating(true)
+            if (useGemini) {
                 // In novel mode, try local OCR plus a single text-only Gemini request.
                 // Keep the original bitmap for Vision fallback if OCR or translation fails.
                 if (readingMode == "novel" && selectedLanguage == "en" &&
                     geminiTextBackoff.isAllowed(android.os.SystemClock.elapsedRealtime())) {
-                    var pendingCopy: Bitmap? = null
-                    val ocrCopy = try {
-                        withContext(Dispatchers.Default) {
-                            croppedBitmap.copy(Bitmap.Config.ARGB_8888, false).also { pendingCopy = it }
-                        }
-                    } catch (e: CancellationException) {
-                        pendingCopy?.takeIf { !it.isRecycled }?.recycle()
-                        throw e
-                    } catch (e: Exception) {
-                        pendingCopy?.takeIf { !it.isRecycled }?.recycle()
-                        null
-                    }
-                    if (ocrCopy != null) {
-                        val fast = runLocalOcrAndTranslation(ocrCopy, safeTop, gen, signature, geminiKey)
-                        if (fast is PipelineResult.Success) return fast
-                    }
+                    val fast = runLocalOcrAndTranslation(croppedBitmap, safeTop, gen, signature, geminiLease, geminiKey)
+                    if (fast is PipelineResult.Success) return fast
                 }
                 try {
                     val visionStartedAt = android.os.SystemClock.elapsedRealtime()
@@ -1044,39 +978,35 @@ class ScreenCaptureService : Service() {
                 }
             }
 
-            passedToOcr = true
-            runLocalOcrAndTranslation(croppedBitmap, safeTop, gen, signature)
+            // A Google fallback must never become a Gemini page-cache hit on the next attempt.
+            val fallback = if (useGemini) signature.copy(sessionId = "${session.sessionId}|$safeTop|gtx|ar") else signature
+            runLocalOcrAndTranslation(croppedBitmap, safeTop, gen, fallback, geminiLease)
         } finally {
             geminiLease.finish()
         }
     }
-
-    private fun computeVisualSignature(
-        bitmap: Bitmap,
-        sessionId: String,
-        width: Int,
-        height: Int,
-        mode: String,
-        lang: String
-    ): FrameSignature = FrameSignature.compute(bitmap, sessionId, width, height, mode, lang)
 
     private suspend fun runLocalOcrAndTranslation(
         croppedBitmap: Bitmap,
         topCropPx: Int,
         gen: Long,
         signature: FrameSignature,
+        lease: CompletionLease,
         geminiTextKey: String? = null
     ): PipelineResult {
-        val ocrStartedAt = android.os.SystemClock.elapsedRealtime()
-        val ocrResult = try { ocrEngine.recognizeText(
-            bitmap = croppedBitmap,
-            language = selectedLanguage,
-            topOffsetPx = topCropPx,
-            readingMode = readingMode,
-            recycleInputOnComplete = true
-        ) } finally {
-            Log.i("MangaPopPerf", "gen=$gen stage=local_ocr elapsed_ms=${android.os.SystemClock.elapsedRealtime() - ocrStartedAt}")
+        val ocrStartedAt = System.nanoTime()
+        val ocrKey = listOf(signature.width, signature.height, topCropPx, selectedLanguage, readingMode, signature.exactDigest).joinToString("|")
+        val cachedOcr = ocrPages[ocrKey]
+        val ocrResult = if (cachedOcr != null) {
+            activeTrace?.record("ocr_cache", ocrStartedAt)
+            cachedOcr
+        } else {
+            ocrEngine.recognizeText(
+                bitmap = croppedBitmap, language = selectedLanguage, topOffsetPx = topCropPx,
+                readingMode = readingMode, parentLease = lease
+            ).also { if (it is OcrResult.Success) ocrPages[ocrKey] = it }
         }
+        activeTrace?.record("local_ocr", ocrStartedAt)
 
         if (gen != coordinator.currentGeneration.get()) {
             return PipelineResult.TransientFailure()
@@ -1213,43 +1143,45 @@ class ScreenCaptureService : Service() {
         } catch (_: Exception) {}
     }
 
-    private suspend fun captureScreenBitmap(reader: ImageReader?, targetW: Int, targetH: Int): Bitmap? {
+    private suspend fun captureScreenBitmap(
+        session: CaptureSession, topPercent: Int, bottomPercent: Int, trace: PageTrace
+    ): Captured? {
         var produced: Bitmap? = null
         return try {
             withContext(Dispatchers.Default) {
                 val deadline = android.os.SystemClock.elapsedRealtime() + 640L
-                while (true) {
+                val waitStart = System.nanoTime()
+                var pollMs = 4L
+                while (captureSession === session) {
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     val frame = synchronized(readerLock) {
-                        if (reader == null || captureSession?.imageReader !== reader) return@synchronized null
-                        val image = try {
-                            reader.acquireLatestImage()
-                        } catch (_: IllegalStateException) {
-                            null
-                        } ?: return@synchronized null
+                        if (captureSession !== session) return@synchronized null
+                        val image = session.imageReader.acquireLatestImage() ?: return@synchronized null
                         image.use {
+                            val start = System.nanoTime()
+                            trace.record("acquire", waitStart)
                             val plane = it.planes[0]
-                            val padded = Bitmap.createBitmap(plane.rowStride / plane.pixelStride, it.height, Bitmap.Config.ARGB_8888)
-                            try {
-                                padded.copyPixelsFromBuffer(plane.buffer)
-                                Bitmap.createBitmap(padded, 0, 0, min(targetW, it.width), min(targetH, it.height)).also { clean ->
-                                    if (clean !== padded) padded.recycle()
-                                }
-                            } catch (e: Throwable) {
-                                if (!padded.isRecycled) padded.recycle()
-                                throw e
-                            }
+                            check(plane.pixelStride == 4)
+                            val w = min(session.width, it.width)
+                            val top = (session.height * topPercent / 100).coerceIn(0, it.height - 1)
+                            val h = (session.height - top - session.height * bottomPercent / 100)
+                                .coerceIn(1, it.height - top)
+                            val data = pixels.pack(plane.buffer, plane.rowStride, w, top, h)
+                            val hashStart = System.nanoTime()
+                            val digest = pixels.fingerprint(data)
+                            trace.record("fingerprint", hashStart)
+                            val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                            produced = bitmap
+                            bitmap.copyPixelsFromBuffer(data)
+                            trace.record("image_prep", start, "width=$w height=$h")
+                            Captured(bitmap, top, digest)
                         }
                     }
-                    if (frame != null) {
-                        produced = frame
-                        Log.i(TAG, "Captured frame ${frame.width}x${frame.height}")
-                        return@withContext frame
-                    }
-                    if (reader !== captureSession?.imageReader || android.os.SystemClock.elapsedRealtime() >= deadline) break
-                    delay(20)
+                    if (frame != null) return@withContext frame
+                    if (android.os.SystemClock.elapsedRealtime() >= deadline) break
+                    delay(pollMs)
+                    pollMs = (pollMs * 2).coerceAtMost(32L)
                 }
-                Log.w(TAG, "No frame available within 640ms")
                 null
             }
         } catch (e: CancellationException) {
@@ -1257,7 +1189,7 @@ class ScreenCaptureService : Service() {
             throw e
         } catch (e: Exception) {
             produced?.recycle()
-            Log.e(TAG, "Screen capture failed", e)
+            Log.w(TAG, "Capture failed: ${e.javaClass.simpleName}")
             null
         }
     }
@@ -1303,6 +1235,7 @@ class ScreenCaptureService : Service() {
         serviceScope.cancel()
 
         ocrEngine.close()
+        ocrPages.clear()
         frameReplayCache.clear()
 
         ghostOverlay?.let {
