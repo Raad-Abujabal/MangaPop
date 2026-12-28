@@ -1,0 +1,23 @@
+# MangaPop 2.1.0 (27)
+
+This branch targets Android 8 or newer. The Android 14 build is compiled with SDK 34. Device builds use the separate application ID `com.raad.mangatranslator.perf`. A temporary CI signing certificate is only for clean validation installs. Updating an installed test build requires its original local signing identity. Keep all signing files and provider credentials outside the repository.
+
+## Screen translation
+
+- Capture the newest available frame. Copy the active rows at full resolution and reuse the temporary row buffer when padding is present.
+- Check an exact pixel digest, the capture session, crop, dimensions, mode, language, target and provider before reusing an overlay. Skip allocating the cropped bitmap on a completed page hit. Store at most 24 completed pages and eight OCR results in memory.
+- Invalidate obsolete work on page turns, scrolling, configuration changes and visibility changes. Adapt the scroll window to the spacing of events.
+- Exclude the MangaPop activity from translation and cancel its launch notice when the reader takes focus. Existing reading lists, controls and settings remain available.
+
+## Recognition and translation
+
+- Retain native image ownership through cancellation and close recognizers after native processing. Retry an empty automatic Latin scan with the bundled Korean and Japanese recognizers, requiring matching script evidence. Explicit language choices remain authoritative.
+- Stream valid Gemini text regions in a single page request with the existing model. Keep Arabic dialogue context and order. Require a verified final array and STOP before replaying a complete streamed response. A terminal candidate can finish before the server closes its connection.
+- Reuse HTTP connections, bound Google jobs, group short requests, deduplicate identical source lines and keep original indices. Split malformed delimiter responses without multiplying requests during an outage. Handle provider throttling independently.
+- Preserve the existing English novel text route and the Google fallback. No offline translation model was added.
+
+## Instrumentation
+
+- Record stage timings with monotonic clocks, page and generation IDs, response status, byte counts and first and complete overlay draw callbacks. These metrics omit page contents, URLs, images and keys.
+- Add tests for truncated streams, Arabic escaping, delayed responses, loss of connectivity, retries, pixel padding, cancellation and language fallback. Run Android 14 release instrumentation with synthetic images and controlled responses.
+- See [BENCHMARK.md](BENCHMARK.md) for how measurements are defined. A real network and a device are necessary for user-facing latency comparisons.

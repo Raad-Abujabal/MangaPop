@@ -90,11 +90,19 @@ jobs:
         run: |
           set -eu
           export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           image="system-images;android-34;google_apis;x86_64"
           sdkmanager "emulator" "platform-tools" "$image" >/dev/null
-          echo no | avdmanager create avd -n mptest -k "$image" --force
+          echo no | avdmanager create avd -n mptest -k "$image" -d pixel_6 -p "$ANDROID_AVD_HOME/mptest.avd" --force
+          # Keep the CLI tools and emulator on the same AVD directory across runner images.
+          test -s "$ANDROID_AVD_HOME/mptest.avd/config.ini"
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-34\n' "$ANDROID_AVD_HOME/mptest.avd" > "$ANDROID_AVD_HOME/mptest.ini"
+          emulator -list-avds | grep -x mptest
           if [[ -e /dev/kvm && ! -w /dev/kvm ]]; then
-            sudo setfacl -m "u:$USER:rw" /dev/kvm
+            sudo chown "$USER" /dev/kvm
           fi
           emulator @mptest -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -cores 2 -memory 3072 >"$RUNNER_TEMP/avd.log" 2>&1 &
           emu=$!

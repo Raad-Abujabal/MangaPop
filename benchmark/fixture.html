@@ -1,0 +1,38 @@
+<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width,initial-scale=1"><meta charset="utf-8"><title>MangaPop Lab</title><style>
+*{box-sizing:border-box}body{margin:0;background:#ddd;font:600 18px/1.23 Arial,sans-serif;user-select:none}
+main{height:100dvh;overflow-y:scroll;scroll-snap-type:y mandatory;overflow-anchor:none}
+section{height:100%;scroll-snap-align:start;display:flex;flex-direction:column;align-items:center;justify-content:space-evenly;padding:12% 0 10%;gap:2px}
+p{min-width:54%;max-width:78%;padding:10px 16px;border:2px solid black;border-radius:44%;background:white;color:#151515;text-align:center;margin:0}
+p:nth-child(odd){margin-left:8%}p:nth-child(even){margin-right:12%}
+section.dense{font-size:15px}section.dense p{padding:6px 15px}
+section.small p{font-size:12px}
+i{position:absolute;left:0;top:0;width:100vw;height:8px;background:teal}
+</style></head><body><main id="r"></main><i></i><script>
+let pages=[
+["Wait for me!","We can still catch the train."],
+["Keep your voice down.","Someone is outside.","Can you see him?","No. Stay here.","I will be right back.","Please be careful."],
+["The door is locked.","Try the other key."],
+["Where is my brother?","He left at dawn.","Did he say why?","He had a letter.","A letter from whom?","I could not tell."],
+["Tomorrow we leave.","Do you really mean it?","I promise."],
+["There is a small note in the book.","Bring the map before sunset.","Do not let the captain see it."],
+["The river is rising.","Take the children uphill!","What about the bridge?","It is already gone.","We must hurry.","I know a shortcut."],
+["ここで待ってください。","明日また会いましょう。"],
+["잠깐만 기다려 주세요.","우리 내일 다시 만나요."],
+["The stars are out.","It is time to go."],
+["We have one chance.","Then make it count."],
+["Hold on tight!","I am right behind you."],
+["Where are you going?","Back to the city."],
+["Look at that light!","That is our signal."],
+["The wind is changing.","We need to turn back."],
+["The ferry has arrived.","Bring the bags."],
+["Stay on the path.","We are almost there."],
+["I heard a sound.","It came from the garden."],
+["Do you trust me?","With my life."],
+["The east gate is open.","Follow me."]]
+let box=document.querySelector('main')
+pages.forEach((p,k)=>{let e=document.createElement('section');e.style.backgroundColor=['#d7e5ee','#f1dbc5','#ddeddb','#e1dcef','#efdfdf'][k%5];e.className=p.length>4?'dense':k==5?'small':'';p.forEach(t=>{let b=document.createElement('p');b.textContent=t;e.appendChild(b)});box.appendChild(e)})
+function report(){let n=Math.round(box.scrollTop/box.clientHeight);document.querySelector('i').style.backgroundColor='hsl('+(n*59%360)+' 60% 36%)';fetch('/shown/'+n+'/'+Date.now(),{cache:'no-store'}).catch(()=>{})}
+box.addEventListener('scrollend',report);box.addEventListener('click',e=>{let n=Math.round(box.scrollTop/box.clientHeight);box.scrollTop=box.clientHeight*((n+(e.clientX>innerWidth/2?1:-1)+pages.length)%pages.length)})
+window.addEventListener('pageshow',report)
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)report()})
+</script></body></html>

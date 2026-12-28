@@ -4,7 +4,11 @@ MangaPop is an experimental Android project by Raad Abujabal that explores trans
 
 This is a work in progress. Improving speed, stability and the quality and placement of live translations remains an ongoing challenge. Translation results vary, and the project is not presented as a finished product.
 
-## Download
+## 2.1.0 device test branch
+
+This branch contains the [performance changes](CHANGELOG.md) and [benchmark protocol](BENCHMARK.md). Test builds use their own application ID. Keep the original signing identity when updating a device. The older release link below is retained for reference.
+
+## Previous download
 
 [Download the experimental Android APK](https://github.com/Raad-Abujabal/MangaPop/releases/tag/v1.8.0-preview). This debug build may not update an installation signed with a different key.
 
