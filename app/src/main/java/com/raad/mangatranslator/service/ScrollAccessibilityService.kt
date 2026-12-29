@@ -110,10 +110,12 @@ class ScrollAccessibilityService : AccessibilityService() {
     private var isScrolling = false
     private val motion = MotionWindow()
     private var workAt = 0L
+    private var offsetY = 0L
 
     private val scrollStopRunnable = Runnable {
         isScrolling = false
-        ScreenCaptureService.instance?.onScrollStopped(workAt)
+        val shift = offsetY.takeIf { it in -100_000L..100_000L }?.toInt() ?: 0
+        ScreenCaptureService.instance?.onScrollStopped(workAt, shift)
     }
 
     private val contentChangeRunnable = Runnable {
@@ -153,8 +155,11 @@ class ScrollAccessibilityService : AccessibilityService() {
                 ScreenCaptureService.instance?.notePageSignal(event.eventTime)
                 if (!isScrolling) {
                     isScrolling = true
+                    offsetY = 0L
                     ScreenCaptureService.instance?.onScrollStarted()
                 }
+                // A delta is only a proposed position. Screen pixels must verify it.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) offsetY -= event.scrollDeltaY.toLong()
                 handler.removeCallbacks(scrollStopRunnable)
                 handler.removeCallbacks(contentChangeRunnable)
                 val plan = motion.plan(event.eventTime, SystemClock.uptimeMillis())

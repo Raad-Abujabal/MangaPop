@@ -12,6 +12,12 @@ import com.raad.mangatranslator.model.TranslatedBubble
 import com.raad.mangatranslator.service.FrameReplayCache
 import com.raad.mangatranslator.service.FrameSignature
 import com.raad.mangatranslator.service.ScreenPixels
+import com.raad.mangatranslator.service.ScrollPreview
+import com.raad.mangatranslator.service.ScreenCaptureService.Captured
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -90,6 +96,119 @@ class RepeatedPageTest {
             assertEquals(1, cache.size())
             Log.i("MPDevice", "exactShift dy=168 n=20 oldHits=0 movedHits=20 changedHits=0 " +
                 "missP50us=${fullUs.sorted()[9]} hitP50us=${movedUs.sorted()[9]}")
+        } finally { image.recycle() }
+    }
+
+    @Test fun earlyMissRefreshesOnceWhileHitsAndCancellationKeepOwnership() = runBlocking<Unit> {
+        val first = FrameSignature("capture", 100, 80, "manga", "en", 0L, intArrayOf(), exactDigest = "early")
+        val late = first.copy(exactDigest = "settled")
+        val replay = Captured(late, 0, null, listOf(TranslatedBubble(Rect(1,2,40,65), "", "أهلا")))
+        fun capture() = Captured(first, 0, Bitmap.createBitmap(100, 80, Bitmap.Config.ARGB_8888), null)
+        assertSame(replay, replay.atAdmission(1) { error("cache hit must not wait") })
+        val blank = capture()
+        assertSame(blank, blank.atAdmission(1) { null })
+        assertFalse(blank.bitmap!!.isRecycled)
+        val newer = blank.atAdmission(1) { blank.copy(signature = late) }
+        assertEquals("settled", newer.signature.exactDigest)
+        assertFalse(blank.bitmap!!.isRecycled)
+        assertSame(replay, newer.atAdmission(1) { replay })
+        assertTrue(blank.bitmap!!.isRecycled)
+        val cancelled = capture()
+        val started = CompletableDeferred<Unit>()
+        val job = launch {
+            cancelled.atAdmission(1) { started.complete(Unit); awaitCancellation() }
+        }
+        started.await()
+        job.cancelAndJoin()
+        assertTrue(cancelled.bitmap!!.isRecycled)
+    }
+
+    @Test fun realBitmapCarriesOnlyUnchangedDialogueAndNeverCommitsIt() = runBlocking<Unit> {
+        val frame = FrameSignature("reader|341|gemini|ar", 1080, 1925, "manga", "en",
+            0L, intArrayOf(), exactDigest = "first")
+        val next = frame.copy(exactDigest = "next")
+        val top = 341
+        val image = Bitmap.createBitmap(1080, 1925, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(image)
+        val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; textSize = 31f }
+        val left = TranslatedBubble(Rect(150, top+530, 440, top+670), "", "انتظرني",
+            cavityLeft = 136, cavityRight = 455, cavityTop = top+514, cavityBottom = top+680,
+            isUniformBalloon = true)
+        val right = TranslatedBubble(Rect(520, top+910, 820, top+1070), "", "أين نحن؟")
+        fun draw(dy: Int, change: Boolean) {
+            image.eraseColor(Color.WHITE)
+            canvas.drawText("Wait for me", 172f, 620f + dy, ink)
+            canvas.drawText(if (change) "Stop right here" else "Where are we", 540f, 995f + dy, ink)
+            if (dy < 0) canvas.drawText("New panel", 460f, 1680f, ink)
+        }
+        try {
+            draw(0, false)
+            val proof = checkNotNull(ScrollPreview.build(image, frame, top, listOf(left, right)))
+            draw(-280, true)
+            val same = proof.match(image, next, top, -280)
+            val preview = same.single()
+            assertEquals("انتظرني", preview.translatedText)
+            assertEquals(top + 250, preview.bounds.top)
+            assertEquals(top + 234, preview.cavityTop)
+            assertEquals(top + 530, left.bounds.top)
+            assertTrue(proof.match(image, next, top, -279).isEmpty())
+            assertTrue(proof.match(image, next.copy(language = "ja"), top, -280).isEmpty())
+            assertTrue(proof.match(image, next.copy(sessionId = "other"), top, -280).isEmpty())
+            assertTrue(proof.match(image, next, top+1, -280).isEmpty())
+            val fresh = preview.copy(bounds = Rect(preview.bounds).apply { offset(1, 2) },
+                translatedText = "تمهّل")
+            assertEquals(listOf(fresh), ScrollPreview.combine(listOf(fresh), same))
+            assertEquals(2, ScrollPreview.combine(listOf(right), same).size)
+            image.setPixel(196, 270, Color.RED)
+            assertTrue(proof.match(image, next, top, -280).isEmpty())
+            draw(280, false)
+            assertEquals(2, proof.match(image, next, top, 280).size)
+            draw(-1120, false)
+            assertTrue(proof.match(image, next, top, -1120).isEmpty())
+            image.eraseColor(Color.WHITE)
+            assertNull(ScrollPreview.build(image, frame, top, listOf(left)))
+            val buildUs = mutableListOf<Long>()
+            val checkUs = mutableListOf<Long>()
+            val renderUs = mutableListOf<Long>()
+            val inst = InstrumentationRegistry.getInstrumentation()
+            val output = Bitmap.createBitmap(1080, 1925+top, Bitmap.Config.ARGB_8888)
+            try {
+                lateinit var view: com.raad.mangatranslator.view.GhostTranslationOverlayView
+                inst.runOnMainSync {
+                    view = com.raad.mangatranslator.view.GhostTranslationOverlayView(inst.targetContext)
+                    view.layout(0, 0, 1080, 1925+top)
+                    view.setReadingMode("manga")
+                }
+                repeat(24) { i ->
+                    draw(0, false)
+                    val build = System.nanoTime()
+                    val page = checkNotNull(ScrollPreview.build(image, frame, top, listOf(left, right)))
+                    val ready = System.nanoTime()
+                    val dy = if (i % 2 == 0) -280 else 280
+                    draw(dy, true)
+                    val start = System.nanoTime()
+                    val hits = page.match(image, next, top, dy)
+                    val checked = System.nanoTime()
+                    assertEquals(1, hits.size)
+                    inst.runOnMainSync {
+                        view.clearImmediately()
+                        output.eraseColor(Color.TRANSPARENT)
+                        view.updateBubbles(hits)
+                        view.draw(Canvas(output))
+                    }
+                    val end = System.nanoTime()
+                    assertTrue(Color.alpha(output.getPixel(left.bounds.centerX(), left.bounds.centerY()+dy)) > 0)
+                    assertEquals(0, Color.alpha(output.getPixel(right.bounds.centerX(), right.bounds.centerY()+dy)))
+                    if (i >= 4) {
+                        buildUs.add((ready-build)/1000)
+                        checkUs.add((checked-start)/1000)
+                        renderUs.add((end-start)/1000)
+                    }
+                }
+                Log.i("MPDevice", "scrollCarry n=20 same=20 stale=0 buildMedUs=${buildUs.sorted()[9]} " +
+                    "verifyMedUs=${checkUs.sorted()[9]} verifyDrawMedUs=${renderUs.sorted()[9]} " +
+                    "verifyDrawP95Us=${renderUs.sorted()[18]}")
+            } finally { output.recycle() }
         } finally { image.recycle() }
     }
 

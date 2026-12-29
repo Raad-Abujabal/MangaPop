@@ -432,10 +432,25 @@ class ScreenCaptureService : Service() {
         )
     }
     private val pixels = ScreenPixels()
-    private data class Captured(
+    internal data class Captured(
         val signature: FrameSignature, val top: Int,
         val bitmap: Bitmap?, val replay: List<TranslatedBubble>?
-    )
+    ) {
+        /** An early cache miss is provisional until the normal provider gate.
+         * Check once for a newer frame without polling or delaying an exact hit. */
+        suspend fun atAdmission(waitMs: Long, refresh: suspend () -> Captured?): Captured {
+            if (waitMs <= 0 || replay != null) return this
+            var keep = false
+            try {
+                delay(waitMs)
+                val selected = refresh() ?: this
+                keep = selected.bitmap === bitmap
+                return selected
+            } finally {
+                if (!keep) bitmap?.recycle()
+            }
+        }
+    }
     private val ocrPages = object : LinkedHashMap<String, OcrResult.Success>(8, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, OcrResult.Success>) = size > 8
     }
@@ -594,6 +609,7 @@ class ScreenCaptureService : Service() {
             override fun onCapturedContentVisibilityChanged(isVisible: Boolean) {
                 super.onCapturedContentVisibilityChanged(isVisible)
                 Log.i(TAG, "MediaProjection onCapturedContentVisibilityChanged: isVisible=$isVisible")
+                if (!isVisible) forgetDialogue()
                 coordinator.onContentVisibilityChanged(isVisible)
             }
         }, Handler(Looper.getMainLooper()))
@@ -646,6 +662,7 @@ class ScreenCaptureService : Service() {
 
         frameReplayCache.clear()
         ocrPages.clear()
+        forgetDialogue()
         coordinator.onResizeCompleted()
     }
 
@@ -741,6 +758,7 @@ class ScreenCaptureService : Service() {
                 windowManager = windowManager,
                 layoutParams = pillParams,
                 onToggleStateChanged = { isRunning ->
+                    if (!isRunning) forgetDialogue()
                     coordinator.setPowerState(isRunning)
                     if (isRunning) {
                         lastFrameSignature = null
@@ -875,18 +893,52 @@ class ScreenCaptureService : Service() {
     fun getTopDeadZonePercent(): Int = topDeadZonePercent
     fun getBottomDeadZonePercent(): Int = bottomDeadZonePercent
 
+    private var previousDialogue: ScrollPreview? = null
+    private var previewBuilder: kotlinx.coroutines.Job? = null
+    private var pendingShift = 0
+
+    private fun forgetDialogue() {
+        previousDialogue = null
+        previewBuilder?.cancel()
+        previewBuilder = null
+        pendingShift = 0
+    }
+
+    private fun rememberDialogue(bitmap: Bitmap, frame: FrameSignature, top: Int,
+                                 bubbles: List<TranslatedBubble>, lease: CompletionLease, trace: PageTrace) {
+        forgetDialogue()
+        if (frame.readingMode != "manga" || !ScrollAccessibilityService.isServiceRunning ||
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        lease.retain()
+        previewBuilder = serviceScope.launch {
+            val start = System.nanoTime()
+            try {
+                val proof = withContext(Dispatchers.Default) { ScrollPreview.build(bitmap, frame, top, bubbles) }
+                if (trace.generation == currentGeneration.get()) previousDialogue = proof
+                trace.record("scroll_prepare", start, "ready=${if (proof == null) 0 else 1}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "Scroll preview unavailable (${e.javaClass.simpleName})")
+            }
+        }.also { it.invokeOnCompletion { lease.finish() } }
+    }
+
     fun onScrollStarted() {
+        if (previousDialogue?.frame?.isVisuallyIdentical(lastFrameSignature) != true) forgetDialogue()
         coordinator.onScrollStarted()
     }
 
     private var workAtMs = 0L
 
-    fun onScrollStopped(readyAtMs: Long = 0L) {
+    fun onScrollStopped(readyAtMs: Long = 0L, shiftPx: Int = 0) {
+        pendingShift = shiftPx
         workAtMs = readyAtMs
         coordinator.onScrollStopped()
     }
 
     fun invalidateContent(clearOverlay: Boolean = false) {
+        forgetDialogue()
         coordinator.invalidateContent()
         if (clearOverlay) {
             ghostOverlay?.clearImmediately()
@@ -895,6 +947,7 @@ class ScreenCaptureService : Service() {
     }
 
     fun onContentChanged(clearOverlay: Boolean = false) {
+        pendingShift = 0
         if (clearOverlay) {
             lastFrameSignature = null
         }
@@ -982,6 +1035,8 @@ class ScreenCaptureService : Service() {
     private suspend fun executePipelineInternal(gen: Long): PipelineResult {
         val session = captureSession ?: return PipelineResult.TransientFailure()
         val trace = checkNotNull(activeTrace)
+        val shift = pendingShift
+        pendingShift = 0
         val mode = readingMode
         val language = selectedLanguage
         val topPercent = topDeadZonePercent
@@ -995,7 +1050,7 @@ class ScreenCaptureService : Service() {
         val route = if (useGemini) "gemini_${translationEngine.modelId}" else "gtx"
         val hadBubbles = ghostOverlay?.hasVisibleBubbles() == true
         val captureStart = System.nanoTime()
-        val frame = try {
+        val early = try {
             if (hadBubbles) {
                 drainStaleFrames(session.imageReader)
                 ghostOverlay?.visibility = View.INVISIBLE
@@ -1012,6 +1067,20 @@ class ScreenCaptureService : Service() {
             trace.record("capture", captureStart)
         } ?: return PipelineResult.TransientFailure()
 
+        val gate = System.nanoTime()
+        val frame = early.atAdmission(workAtMs - android.os.SystemClock.uptimeMillis()) {
+            trace.record("settle", gate)
+            if (hadBubbles || gen != currentGeneration.get() || captureSession !== session ||
+                MainActivity.isOnScreen) null
+            else {
+                val refresh = System.nanoTime()
+                val newest = captureScreenBitmap(session, topPercent, bottomPercent, trace, route,
+                    mode, language, replace = early)
+                val changed = newest != null && !early.signature.isVisuallyIdentical(newest.signature)
+                trace.record("settle_refresh", refresh, "changed=${if (changed) 1 else 0}")
+                newest
+            }
+        }
         val signature = frame.signature
         val safeTop = frame.top
         if (gen != currentGeneration.get() || captureSession !== session || MainActivity.isOnScreen) {
@@ -1031,18 +1100,10 @@ class ScreenCaptureService : Service() {
         val croppedBitmap = checkNotNull(frame.bitmap)
         val geminiLease = CompletionLease { if (!croppedBitmap.isRecycled) croppedBitmap.recycle() }
         return try {
-            // An exact cache hit above needs no further work. For a miss, allow
-            // a new scroll to cancel the owned bitmap before OCR or a provider call.
-            val remaining = workAtMs - android.os.SystemClock.uptimeMillis()
-            if (remaining > 0) {
-                val gate = System.nanoTime()
-                delay(remaining)
-                trace.record("settle", gate)
-                if (gen != currentGeneration.get() || captureSession !== session || MainActivity.isOnScreen)
-                    return PipelineResult.TransientFailure()
-            }
             // Never show an old page's translations while a different frame is being processed.
             if (hadBubbles) ghostOverlay?.clearImmediately()
+            val previous = previousDialogue
+            forgetDialogue()
             lastFrameSignature = null
             floatingPill?.setTranslating(true)
             if (useGemini) {
@@ -1053,6 +1114,24 @@ class ScreenCaptureService : Service() {
                     val fast = runLocalOcrAndTranslation(croppedBitmap, safeTop, gen, signature, geminiLease, geminiKey)
                     if (fast is PipelineResult.Success) return fast
                 }
+                val carried = if (previous != null && shift != 0 && mode == "manga") {
+                    val start = System.nanoTime()
+                    val hits = try {
+                        withContext(Dispatchers.Default) { previous.match(croppedBitmap, signature, safeTop, shift) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: RuntimeException) { emptyList() }
+                    if (gen != currentGeneration.get()) return PipelineResult.TransientFailure()
+                    trace.record("scroll_verify", start, "count=${hits.size}")
+                    if (hits.isNotEmpty()) {
+                        // A carried dialogue is not a newly translated bubble.
+                        ghostOverlay?.updateMeasured(hits) { count ->
+                            if (gen == currentGeneration.get())
+                                trace.record("scroll_preview", trace.eventNanos, "count=$count")
+                        }
+                    }
+                    hits
+                } else emptyList()
                 try {
                     val visionStartedAt = android.os.SystemClock.elapsedRealtime()
                     val enriched = mutableListOf<TranslatedBubble>()
@@ -1086,7 +1165,7 @@ class ScreenCaptureService : Service() {
                         visionSlot.translate(signature, geminiKey, trace, geminiLease, preview = { preview ->
                             if (gen == currentGeneration.get()) {
                                 enrichNew(preview)
-                                if (gen == currentGeneration.get()) renderMeasured(enriched.toList(), false)
+                                if (gen == currentGeneration.get()) renderMeasured(ScrollPreview.combine(enriched.toList(), carried), false)
                             }
                         }) { publish ->
                             translationEngine.translateWithGeminiVision(
@@ -1103,14 +1182,16 @@ class ScreenCaptureService : Service() {
                         lastFrameSignature = signature
                         val complete = enriched.toList()
                         frameReplayCache.put(signature, complete)
+                        rememberDialogue(croppedBitmap, signature, safeTop, complete, geminiLease, trace)
                         return PipelineResult.Success(complete, signature.dHash)
                     }
-                    if (enriched.isNotEmpty() && gen == currentGeneration.get()) ghostOverlay?.clearImmediately()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     Log.w(TAG, "Gemini vision failed (${e.javaClass.simpleName}), falling back to local OCR")
                 }
+                if (gen == currentGeneration.get() && ghostOverlay?.hasVisibleBubbles() == true)
+                    ghostOverlay?.clearImmediately()
             }
 
             if (gen != currentGeneration.get()) return PipelineResult.TransientFailure()
@@ -1269,7 +1350,7 @@ class ScreenCaptureService : Service() {
 
     private suspend fun captureScreenBitmap(
         session: CaptureSession, topPercent: Int, bottomPercent: Int, trace: PageTrace,
-        route: String, mode: String, language: String
+        route: String, mode: String, language: String, replace: Captured? = null
     ): Captured? {
         var produced: Bitmap? = null
         return try {
@@ -1304,10 +1385,14 @@ class ScreenCaptureService : Service() {
                             val lookup = System.nanoTime()
                             val cached = frameReplayCache.findMatch(signature)
                             val bitmap = if (cached == null) {
-                                Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { output ->
-                                    produced = output
+                                // The early bitmap is exclusively owned until atAdmission
+                                // returns. Never mutate one already leased to OCR or Vision.
+                                val reusable = replace?.bitmap?.takeIf { it.width == w && it.height == h }
+                                val output = reusable ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                                    .also { produced = it }
+                                if (reusable == null || !signature.isVisuallyIdentical(replace?.signature))
                                     output.copyPixelsFromBuffer(data)
-                                }
+                                output
                             } else {
                                 trace.record("page_cache", lookup, "count=${cached.size}")
                                 null
@@ -1317,7 +1402,7 @@ class ScreenCaptureService : Service() {
                         }
                     }
                     if (frame != null) return@withContext frame
-                    if (android.os.SystemClock.elapsedRealtime() >= deadline) break
+                    if (replace != null || android.os.SystemClock.elapsedRealtime() >= deadline) break
                     delay(pollMs)
                     pollMs = (pollMs * 2).coerceAtMost(32L)
                 }
@@ -1374,6 +1459,7 @@ class ScreenCaptureService : Service() {
         overflowDialog = null
         reader?.dismiss()
         coordinator.setPowerState(false)
+        forgetDialogue()
         serviceScope.cancel()
 
         ocrEngine.close()
