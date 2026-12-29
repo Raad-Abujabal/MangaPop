@@ -767,6 +767,9 @@ class TranslationEngine(
                             return
                         }
                         val trace = cont.context[PageTrace]
+                        var events = 0
+                        var validBoxes = 0
+                        var phase = "response"
                         val reply = try {
                             response.use { res ->
                                 if (!res.isSuccessful) {
@@ -781,28 +784,29 @@ class TranslationEngine(
                                 val parser = VisionStream()
                                 val pending = mutableListOf<TranslatedBubble>()
                                 var parseNs = 0L
-                                var events = 0
+                                val countDecode: (Long) -> Unit = { parseNs += it }
                                 // Some SSE relays keep the socket open after the terminal
                                 // candidate. STOP + a verified array is the page boundary.
                                 while (cont.isActive && !parser.stopped) {
-                                    val line = source.readUtf8Line() ?: break
-                                    if (!line.startsWith("data:")) continue
-                                    val event = line.removePrefix("data:").trim()
-                                    if (event == "[DONE]") break
-                                    if (event.isEmpty()) continue
+                                    phase = "frame"
+                                    val event = source.nextVisionEvent(countDecode) ?: break
                                     val start = System.nanoTime()
                                     require(++events <= 4096)
+                                    phase = "event"
                                     val added = parser.accept(event)
+                                    phase = "box"
                                     for (obj in added) {
                                         val parsed = parseBoxes(JsonArray().apply { add(obj) }, width, height, top)
                                         require(parsed.size == 1)
                                         pending.add(parsed.single())
+                                        validBoxes++
                                     }
                                     parseNs += System.nanoTime() - start
                                     if (added.isNotEmpty()) progress.trySend(pending.toList())
                                 }
                                 if (!cont.isActive) return@use StreamReply()
                                 val start = System.nanoTime()
+                                phase = "finish"
                                 val complete = parser.finish()
                                 require(complete.size() == pending.size)
                                 trace?.record("parse", start - parseNs, "provider=vision events=$events")
@@ -811,7 +815,8 @@ class TranslationEngine(
                         } catch (e: Exception) {
                             if (cont.isActive) {
                                 val kind = if (e is IOException) "stream_io" else "stream_invalid"
-                                trace?.record(kind, System.nanoTime(), "error=${e.javaClass.simpleName}")
+                                trace?.record(kind, System.nanoTime(),
+                                    "error=${e.javaClass.simpleName} phase=$phase events=$events boxes=$validBoxes")
                             }
                             StreamReply()
                         }

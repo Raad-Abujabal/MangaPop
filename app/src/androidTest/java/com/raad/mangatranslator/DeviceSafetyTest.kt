@@ -346,6 +346,25 @@ class DeviceSafetyTest {
         } finally { image.recycle() }
     }
 
+    @Test fun progressiveMangaRetainsUnchangedLayoutsAndReflowsHardBreaks() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        inst.runOnMainSync {
+            val view = com.raad.mangatranslator.view.GhostTranslationOverlayView(inst.targetContext)
+            view.layout(0, 0, 1080, 1920)
+            view.setReadingMode("manga")
+            val line = com.raad.mangatranslator.model.TranslatedBubble(
+                android.graphics.Rect(80, 100, 840, 196), "", "أين\nكنت\nطوال\nهذا\nالوقت؟")
+            view.updateBubbles(listOf(line))
+            val original = view.getRenderableBubbles().single()
+            assertNull(original.overflowText)
+            assertEquals("أين كنت طوال هذا الوقت؟", original.staticLayout.text.toString())
+            val lower = line.copy(bounds = android.graphics.Rect(70, 551, 770, 770), translatedText = "أنا هنا")
+            view.updateBubbles(listOf(line, lower))
+            assertSame(original, view.getRenderableBubbles().single { it.maskRectF.top == 100f })
+            assertEquals(0, view.overflowCount())
+        }
+    }
+
     @Test fun mangaVerifiedCavityIsBoundedAndDoesNotExpandIntoNeighbor() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val a = com.raad.mangatranslator.model.TranslatedBubble(

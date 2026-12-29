@@ -35,9 +35,29 @@ class TransportRegressionTest {
         assertEquals(0, engine.getCacheSize())
     }
 
+    @Test fun multilineEventsKeepValidArabicButNeverPromoteATruncatedPage() = runBlocking<Unit> {
+        MockWebServer().use { server ->
+            val page = """[{"box_2d":[20,10,70,400],"translation":"أين أنت؟"}]"""
+            val text = com.google.gson.Gson().toJson(page)
+            val event = ": ping\r\nevent: message\r\ndata: {\"candidates\":\r\n" +
+                "data: [{\"content\":{\"parts\":[{\"text\":$text}]}}]}\r\n\r\n"
+            val stop = """data: {"candidates":[{"finishReason":"STOP"}]}""" + "\n\n"
+            val engine = TranslationEngine()
+            suspend fun read(body: String): TranslationEngine.StreamReply {
+                server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(body))
+                val request = Request.Builder().url(server.url("/stream")).build()
+                return engine.streamVision(request, 1080, 1925, 341) {}
+            }
+            assertEquals("أين أنت؟", read(event + stop).items?.single()?.translatedText)
+            assertNull(read(event).items)
+            assertNull(read(event + stop.replace("STOP", "MAX_TOKENS")).items)
+            assertEquals(3, server.requestCount)
+        }
+    }
+
     @Test fun sseFinishesAtStopWithoutWaitingForAnotherNetworkChunk() = runBlocking {
         MockWebServer().use { server ->
-            val terminal = """data: {"candidates":[{"content":{"parts":[{"text":"[]"}]},"finishReason":"STOP"}]}""" + "\n\n"
+            val terminal = """data: {"candidates":[{"content":{"parts":[{"text":"[]"}]},"finishReason":"STOP"}]}""" + "\n"
             val padding = ": " + "x".repeat(5000)
             server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
                 .setBody(terminal + padding)

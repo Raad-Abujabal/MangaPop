@@ -3,6 +3,42 @@ package com.raad.mangatranslator.engine
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import okio.BufferedSource
+
+/** One SSE event may contain multiple data fields. Join them with the required
+ * newline before decoding the provider envelope. Never repair generated JSON. */
+internal fun BufferedSource.nextVisionEvent(recordParse: (Long) -> Unit): JsonObject? {
+    fun decode(value: String): JsonObject {
+        val start = System.nanoTime()
+        return try { JsonParser.parseString(value).asJsonObject }
+        finally { recordParse(System.nanoTime() - start) }
+    }
+    var joined: StringBuilder? = null
+    while (true) {
+        val line = readUtf8Line() ?: break
+        if (line.isEmpty()) {
+            if (joined != null) break
+            continue
+        }
+        if (!line.startsWith("data:")) continue
+        val part = line.substring(5).trim()
+        if (joined == null && part.isEmpty()) continue
+        if (joined == null && part == "[DONE]") return null
+        require((joined?.length ?: 0) + part.length <= 4 * 1024 * 1024)
+        if (joined == null) {
+            // A complete single-line STOP must finish even if the provider
+            // pauses before sending the blank line or closing the connection.
+            if (part.endsWith('}')) {
+                try { return decode(part) }
+                catch (_: com.google.gson.JsonSyntaxException) { /* may end at a nested object */ }
+            }
+            joined = StringBuilder(part)
+        } else {
+            joined.append('\n').append(part)
+        }
+    }
+    return joined?.let { decode(it.toString()) }
+}
 
 /**
  * Parses the model's output across SSE events. A preview must contain a complete
@@ -18,9 +54,10 @@ internal class VisionStream {
         private set
     private val items = mutableListOf<JsonObject>()
 
-    fun accept(event: String): List<JsonObject> {
+    fun accept(event: String): List<JsonObject> = accept(JsonParser.parseString(event).asJsonObject)
+
+    fun accept(root: JsonObject): List<JsonObject> {
         require(!stopped)
-        val root = JsonParser.parseString(event).asJsonObject
         check(!root.has("error"))
         val candidate = root.getAsJsonArray("candidates")?.firstOrNull()?.asJsonObject
             ?: return emptyList()

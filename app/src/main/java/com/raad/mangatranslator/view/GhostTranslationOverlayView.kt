@@ -382,7 +382,7 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
         val sorted = GeometricReadingOrder.sortBoxes(boxes, isRtl = !isNovel)
         val orderedBubbles = sorted.map { it.tag as TranslatedBubble }
 
-        val allBounds = orderedBubbles.map {
+        val allBounds = if (!isNovel) emptyList() else orderedBubbles.map {
             LineRect(it.bounds.left, it.bounds.top, it.bounds.right, it.bounds.bottom, "")
         }
 
@@ -400,8 +400,10 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
             if (safe?.isEmpty == true) continue
 
             val padV = if (isNovel) 3f * density else min(3.5f * density, checkNotNull(safe).height() * 0.08f)
-            // Find the nearest collision obstacle below this bubble within the same horizontal band
-            val nextTopLimit = findNextVerticalObstacleLimit(
+            // Only novels can grow downwards. Manga already uses the bounded
+            // envelope above, including collisions. A new distant bubble must
+            // not evict an unchanged layout as every stream chunk arrives.
+            val nextTopLimit = if (!isNovel) null else findNextVerticalObstacleLimit(
                 currentBounds = allBounds[i],
                 allBounds = allBounds,
                 currentIndex = i,
@@ -500,29 +502,40 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
             }
             val maxAllowedHeight = max(availableHeight, (maxSafeBottom - maskTop - padV * 2).toInt())
 
-            // First measure unconstrained to check if full translation fits at current font size
-            var staticLayout = buildStaticLayout(
-                text = formattedText,
-                paint = bubbleTextPaint,
-                width = availableWidth,
-                isNovel = isNovel,
-                maxLines = Int.MAX_VALUE,
-                alignment = alignment
-            )
-
+            fun measureAt(px: Float): StaticLayout {
+                bubbleTextPaint.textSize = px
+                return buildStaticLayout(formattedText, bubbleTextPaint, availableWidth, isNovel,
+                    Int.MAX_VALUE, alignment)
+            }
+            var staticLayout = measureAt(textPx)
             val minReadablePx = if (isNovel) spToPx(10f) else spToPx(9f)
             val stepPx = spToPx(0.5f)
-            while (textPx > minReadablePx && staticLayout.height > maxAllowedHeight) {
-                textPx = max(minReadablePx, textPx - stepPx)
-                bubbleTextPaint.textSize = textPx
-                staticLayout = buildStaticLayout(
-                    text = formattedText,
-                    paint = bubbleTextPaint,
-                    width = availableWidth,
-                    isNovel = isNovel,
-                    maxLines = Int.MAX_VALUE,
-                    alignment = alignment
-                )
+            if (isNovel) {
+                while (textPx > minReadablePx && staticLayout.height > maxAllowedHeight) {
+                    textPx = max(minReadablePx, textPx - stepPx)
+                    staticLayout = measureAt(textPx)
+                }
+            } else if (staticLayout.height > maxAllowedHeight) {
+                // Test the floor once. If it fits, bisect the same 0.5sp ladder.
+                // StaticLayout holds the paint by reference. Restore the winning size.
+                val initialPx = textPx
+                textPx = minReadablePx
+                staticLayout = measureAt(textPx)
+                if (staticLayout.height <= maxAllowedHeight) {
+                    var tooLarge = 0
+                    var fits = kotlin.math.ceil((initialPx - minReadablePx) / stepPx).toInt()
+                    while (fits - tooLarge > 1) {
+                        val mid = (fits + tooLarge) / 2
+                        val px = max(minReadablePx, initialPx - mid * stepPx)
+                        val candidate = measureAt(px)
+                        if (candidate.height <= maxAllowedHeight) {
+                            fits = mid
+                            textPx = px
+                            staticLayout = candidate
+                        } else tooLarge = mid
+                    }
+                    bubbleTextPaint.textSize = textPx
+                }
             }
 
             // Decorative line breaks must never cost a complete translation.
@@ -572,15 +585,8 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
                 maskBottom = nextTopLimit
             }
 
-            // Measure actual widest line of StaticLayout so horizontal mask expands if cavity was used
-            var maxLineWidth = 0f
-            for (lineIdx in 0 until staticLayout.lineCount) {
-                maxLineWidth = max(maxLineWidth, staticLayout.getLineWidth(lineIdx))
-            }
-            val centerX = (layoutLeft + layoutRight) / 2f
             val finalLeft = maskLeft
             val finalRight = maskRight
-
             val finalMaskRectF = RectF(finalLeft, maskTop, finalRight, maskBottom)
 
             // Determine background & text luminance

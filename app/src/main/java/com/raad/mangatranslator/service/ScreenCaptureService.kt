@@ -1031,7 +1031,7 @@ class ScreenCaptureService : Service() {
                     return PipelineResult.TransientFailure()
             }
             // Never show an old page's translations while a different frame is being processed.
-            if (hadBubbles && lastFrameSignature != null) ghostOverlay?.clearImmediately()
+            if (hadBubbles) ghostOverlay?.clearImmediately()
             lastFrameSignature = null
             floatingPill?.setTranslating(true)
             if (useGemini) {
@@ -1093,7 +1093,7 @@ class ScreenCaptureService : Service() {
                         frameReplayCache.put(signature, complete)
                         return PipelineResult.Success(complete, signature.dHash)
                     }
-                    if (enriched.isNotEmpty()) ghostOverlay?.clearImmediately()
+                    if (enriched.isNotEmpty() && gen == currentGeneration.get()) ghostOverlay?.clearImmediately()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
