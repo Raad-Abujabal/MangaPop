@@ -1,0 +1,43 @@
+name: Separate Infinix test package
+on:
+  push:
+    branches: [perf/viewport-2.2]
+    paths: ['.github/workflows/lab.yml', 'app/src/main/**', 'app/build.gradle.kts']
+permissions:
+  contents: read
+jobs:
+  lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build a distinct non-debuggable package in the temporary checkout
+        run: |
+          set -euo pipefail
+          echo 'cb0da6751c2b753a16ac168bb354870ebb1e162e9083f116729cec9c781156b8  gradle/wrapper/gradle-wrapper.jar' | sha256sum -c -
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-34' 'build-tools;34.0.0'
+          sed -i 's/applicationIdSuffix = ".perf"/applicationIdSuffix = ".perf.lab"/' app/build.gradle.kts
+          sed -i 's/name="app_name">MangaPop/name="app_name">MangaPop Lab/' app/src/main/res/values/strings.xml
+          bash gradlew --no-daemon --console=plain -PdeviceBuild=true assembleRelease assembleReleaseAndroidTest
+          tools="$ANDROID_HOME/build-tools/34.0.0"
+          mkdir build-lab
+          cp app/build/outputs/apk/release/app-release.apk build-lab/lab.apk
+          cp app/build/outputs/apk/androidTest/release/*-androidTest.apk build-lab/runner.apk
+          cd build-lab
+          "$tools/aapt" dump badging lab.apk > ../app.txt
+          grep "package: name='com.raad.mangatranslator.perf.lab'" ../app.txt
+          if grep -q application-debuggable ../app.txt; then exit 1; fi
+          for apk in lab.apk runner.apk; do "$tools/apksigner" verify "$apk"; done
+          sha256sum *.apk | tee hashes.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: isolated-infinix
+          path: build-lab/
+          if-no-files-found: error
+          retention-days: 7
