@@ -169,4 +169,14 @@ jobs:
           grep -E 'OK \([0-9]+ tests\)' "$RUNNER_TEMP/results"
           adb -e install -t reference/baseline.apk
           adb -e install -t reference/runner.apk
-          python3 scripts/benchmark/paired.py
+          MP_BENCH_REPORT_DIR="$RUNNER_TEMP/paired-results" python3 scripts/benchmark/paired.py
+      - name: Preserve paired benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: paired-performance-report
+          path: |
+            ${{ runner.temp }}/paired-results/
+            ${{ runner.temp }}/results
+          if-no-files-found: warn
+          retention-days: 14

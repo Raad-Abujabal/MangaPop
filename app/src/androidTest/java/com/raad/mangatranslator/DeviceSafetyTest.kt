@@ -99,4 +99,38 @@ class DeviceSafetyTest {
             android.util.Log.i("MPDevice", "rescue empty=${base === OcrResult.Empty} recovered=${success.recoveredLanguage}")
         } finally { engine.close(); b.recycle() }
     }
+
+    @Test fun repeatedUnsortedOverlayKeepsPixelsAndDetectsChangedBounds() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val a = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        val b = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        val items = listOf(
+            com.raad.mangatranslator.model.TranslatedBubble(android.graphics.Rect(70, 600, 440, 720), "", "انتظرني عند الباب"),
+            com.raad.mangatranslator.model.TranslatedBubble(android.graphics.Rect(600, 90, 990, 220), "", "أين أنت؟")
+        )
+        try {
+            inst.runOnMainSync {
+                val view = com.raad.mangatranslator.view.GhostTranslationOverlayView(inst.targetContext)
+                view.layout(0, 0, 1080, 1920)
+                view.setReadingMode("manga")
+                view.updateBubbles(items)
+                view.draw(Canvas(a))
+                repeat(10) { view.updateBubbles(items) }
+                view.draw(Canvas(b))
+                assertTrue(a.sameAs(b))
+                items[0].bounds.offset(0, 160)
+                view.updateBubbles(items)
+                b.eraseColor(Color.TRANSPARENT)
+                view.draw(Canvas(b))
+                assertFalse("Changed geometry must invalidate the previous overlay", a.sameAs(b))
+                val fresh = com.raad.mangatranslator.view.GhostTranslationOverlayView(inst.targetContext)
+                fresh.layout(0, 0, 1080, 1920)
+                fresh.setReadingMode("manga")
+                fresh.updateBubbles(items)
+                a.eraseColor(Color.TRANSPARENT)
+                fresh.draw(Canvas(a))
+                assertTrue(a.sameAs(b))
+            }
+        } finally { a.recycle(); b.recycle() }
+    }
 }

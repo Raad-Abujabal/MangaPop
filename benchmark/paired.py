@@ -1,4 +1,5 @@
 """Compare release builds on one disposable emulator. Never target a USB phone."""
+import json
 import math
 import os
 import re
@@ -6,6 +7,8 @@ import statistics
 import subprocess
 from collections import defaultdict
 from pathlib import Path
+
+REPORT_DIR = Path(os.environ.get("MP_BENCH_REPORT_DIR", "benchmark-results"))
 
 
 def adb(*args):
@@ -19,9 +22,12 @@ def measure(tag, package, samples, payloads, accuracy):
     result = adb("shell", "am", "instrument", "-w", "-e", "class",
                  tests + "PhaseTwoBenchTest," + tests + "DeviceBenchTest#bundledOcr",
                  package + ".test/androidx.test.runner.AndroidJUnitRunner")
+    REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    (REPORT_DIR / (tag + "-instrumentation.txt")).write_text(result + "\n")
+    log = adb("logcat", "-d", "-s", "MPCompare:I", "MPDevice:I", "MangaPopPerf:I")
+    (REPORT_DIR / (tag + "-timings.log")).write_text(log.rsplit(marker, 1)[-1])
     if "OK (4 tests)" not in result:
         raise RuntimeError(result[-1400:])
-    log = adb("logcat", "-d", "-s", "MPCompare:I", "MPDevice:I", "MangaPopPerf:I")
     if marker not in log:
         raise ValueError("Missing benchmark boundary")
     lines = log.rsplit(marker, 1)[1].splitlines()
@@ -97,6 +103,9 @@ def run():
     for key in sorted(accuracy["A"]):
         table.append(f"- {key} A {accuracy['A'][key]}, B {accuracy['B'][key]}")
     report = "\n".join(table) + "\n"
+    REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    (REPORT_DIR / "comparison.md").write_text(report)
+    (REPORT_DIR / "samples.json").write_text(json.dumps({"timings": samples, "ocr_exact": accuracy}, indent=2) + "\n")
     print(report)
     with Path(os.environ.get("GITHUB_STEP_SUMMARY", "comparison.md")).open("a") as out:
         out.write(report)

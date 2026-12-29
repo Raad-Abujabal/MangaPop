@@ -250,7 +250,9 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
         }
 
         bubbles.clear()
-        bubbles.addAll(newBubbles)
+        // Preserve incoming order for the identical-update fast path and own
+        // mutable Rects so a later caller mutation cannot invalidate the comparison.
+        bubbles.addAll(newBubbles.map { it.copy(bounds = Rect(it.bounds)) })
         rebuildLayouts()
         currentAlpha = 1f
         invalidate()
@@ -347,15 +349,14 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
             GeometricReadingOrder.Box(it.bounds.left, it.bounds.top, it.bounds.right, it.bounds.bottom, it.translatedText, it)
         }
         val sorted = GeometricReadingOrder.sortBoxes(boxes, isRtl = !isNovel)
-        bubbles.clear()
-        bubbles.addAll(sorted.map { it.tag as TranslatedBubble })
+        val orderedBubbles = sorted.map { it.tag as TranslatedBubble }
 
-        val allBounds = bubbles.map {
+        val allBounds = orderedBubbles.map {
             LineRect(it.bounds.left, it.bounds.top, it.bounds.right, it.bounds.bottom, "")
         }
 
-        for (i in bubbles.indices) {
-            val bubble = bubbles[i]
+        for (i in orderedBubbles.indices) {
+            val bubble = orderedBubbles[i]
             val origBounds = bubble.bounds
             val origW = origBounds.right - origBounds.left
             val origH = origBounds.bottom - origBounds.top
