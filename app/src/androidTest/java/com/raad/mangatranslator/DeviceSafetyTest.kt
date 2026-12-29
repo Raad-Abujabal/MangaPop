@@ -188,4 +188,55 @@ class DeviceSafetyTest {
             }
         } finally { reference.close(); candidate.close() }
     }
+
+    @Test fun shiftedExactCropReusesRawOcrWithoutReusingScreenGeometry() = runBlocking<Unit> {
+        val fresh = OcrEngine(enableShiftReuse = false)
+        val candidate = OcrEngine()
+        val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 54f; color = Color.BLACK }
+        fun frame(dy: Float, changed: Boolean = false): Bitmap {
+            val b = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+            b.eraseColor(Color.WHITE)
+            val c = Canvas(b)
+            c.drawText(if (changed) "Please wait for us" else "Please wait for me", 280f, 890f + dy, ink)
+            return b
+        }
+        val first = frame(0f)
+        val moved = frame(160f)
+        val changed = frame(160f, true)
+        try {
+            val initial = candidate.recognizeText(first, "en", 37, "manga")
+            assertTrue(initial is OcrResult.Success)
+            assertEquals(0, candidate.shiftedOcrHits.get())
+            val startA = System.nanoTime()
+            val expected = fresh.recognizeText(moved, "en", 37, "manga")
+            val a = (System.nanoTime() - startA) / 1000
+            val startB = System.nanoTime()
+            val actual = candidate.recognizeText(moved, "en", 37, "manga")
+            val b = (System.nanoTime() - startB) / 1000
+            assertEquals(expected, actual)
+            assertEquals(1, candidate.shiftedOcrHits.get())
+            val orig = (initial as OcrResult.Success).candidates
+            val shifted = (actual as OcrResult.Success).candidates
+            assertEquals(orig.map { it.text }, shifted.map { it.text })
+            assertEquals(orig.map { it.bounds.top + 160 }, shifted.map { it.bounds.top })
+            // Both paths now warm. Time a second shifted replay separately from
+            // the original fresh-frame benchmark (which never credits same-position hits).
+            val before = System.nanoTime()
+            val expectedAgain = fresh.recognizeText(moved, "en", 37, "manga")
+            val freshUs = (System.nanoTime() - before) / 1000
+            val after = System.nanoTime()
+            val actualAgain = candidate.recognizeText(moved, "en", 37, "manga")
+            val reusedUs = (System.nanoTime() - after) / 1000
+            assertEquals(expectedAgain, actualAgain)
+            assertEquals(2, candidate.shiftedOcrHits.get())
+            android.util.Log.i("MPDevice", "shiftedOcr coldFreshUs=$a firstReplayUs=$b warmFreshUs=$freshUs warmReplayUs=$reusedUs")
+            val changedExpected = fresh.recognizeText(changed, "en", 37, "manga")
+            val changedActual = candidate.recognizeText(changed, "en", 37, "manga")
+            assertEquals(changedExpected, changedActual)
+            assertEquals(2, candidate.shiftedOcrHits.get())
+        } finally {
+            fresh.close(); candidate.close()
+            first.recycle(); moved.recycle(); changed.recycle()
+        }
+    }
 }

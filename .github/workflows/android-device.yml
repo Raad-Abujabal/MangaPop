@@ -85,7 +85,7 @@ jobs:
         with:
           persist-credentials: false
           # Previously validated 2.2.0 RC; compare the isolated OCR change directly.
-          ref: 0af656c09ce1514ef167b65ab30c2cc1cc9a1c6a
+          ref: 22920b1533914a550ab5aad8f4d6cdc6645d8144
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -111,7 +111,7 @@ jobs:
   android14:
     needs: [android, baseline]
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 25
     steps:
       - uses: actions/download-artifact@v4
         with:

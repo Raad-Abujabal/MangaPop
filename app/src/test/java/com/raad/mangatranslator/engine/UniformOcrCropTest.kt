@@ -38,4 +38,28 @@ class UniformOcrCropTest {
     @Test fun tinyInputsAreNotCropped() {
         assertNull(UniformOcrCrop.plan(IntArray(100 * 100) { -1 }, 100, 100))
     }
+
+    @Test fun shiftedFingerprintMatchesOnlyIdenticalPixels() {
+        val w = 540
+        val h = 960
+        val a = IntArray(w * h) { -1 }
+        val b = IntArray(w * h) { -1 }
+        for (y in 420..455) for (x in 170..290) {
+            a[y * w + x] = 0xff000000.toInt()
+            b[(y + 80) * w + x] = 0xff000000.toInt()
+        }
+        val x = checkNotNull(UniformOcrCrop.plan(a, w, h))
+        val y = checkNotNull(UniformOcrCrop.plan(b, w, h))
+        val first = UniformOcrCrop.fingerprint(a, w, x)
+        val second = UniformOcrCrop.fingerprint(b, w, y)
+        assertEquals(first, second)
+        val cache = ShiftedOcrReuse<String>()
+        cache.put(first, x.left, x.top, "raw")
+        assertNull(cache.find(first, x.left, x.top))
+        assertEquals("raw", cache.find(second, y.left, y.top))
+        b[500 * w + 170] = 0xff010101.toInt()
+        assertNull(cache.find(UniformOcrCrop.fingerprint(b, w, y), y.left, y.top))
+        cache.clear()
+        assertNull(cache.find(second, y.left, y.top))
+    }
 }

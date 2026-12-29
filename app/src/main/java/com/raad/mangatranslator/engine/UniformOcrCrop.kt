@@ -11,6 +11,22 @@ internal object UniformOcrCrop {
         val height get() = bottom - top
     }
 
+    data class Fingerprint(val width: Int, val height: Int, val sha256: String)
+
+    /** Hash every crop pixel in row order, not its position or the excluded white margin. */
+    fun fingerprint(pixels: IntArray, stride: Int, crop: Bounds): Fingerprint {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        val row = java.nio.ByteBuffer.allocate(crop.width * 4)
+        val ints = row.asIntBuffer()
+        for (y in crop.top until crop.bottom) {
+            ints.clear()
+            ints.put(pixels, y * stride + crop.left, crop.width)
+            digest.update(row.array())
+        }
+        return Fingerprint(crop.width, crop.height,
+            java.util.Base64.getEncoder().encodeToString(digest.digest()))
+    }
+
     fun plan(pixels: IntArray, width: Int, height: Int): Bounds? {
         if (width < 256 || height < 256 || width.toLong() * height > pixels.size) return null
         val white = -1

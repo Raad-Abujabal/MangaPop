@@ -369,7 +369,10 @@ object BalloonCavityDetector {
     }
 }
 
-class OcrEngine(private val enableUniformCrop: Boolean = true) {
+class OcrEngine(
+    private val enableUniformCrop: Boolean = true,
+    private val enableShiftReuse: Boolean = true
+) {
 
     companion object {
         private const val TAG = "OcrEngine"
@@ -391,6 +394,9 @@ class OcrEngine(private val enableUniformCrop: Boolean = true) {
     private val nativeLock = Any()
     private var nativeTasks = 0
     private val nativePermit = kotlinx.coroutines.sync.Semaphore(1)
+    // One exact cropped-input result, no retained bitmap or disk storage.
+    private val shiftedOcr = ShiftedOcrReuse<Text>()
+    internal val shiftedOcrHits = java.util.concurrent.atomic.AtomicInteger()
 
     suspend fun recognizeText(
         bitmap: Bitmap,
@@ -473,6 +479,7 @@ class OcrEngine(private val enableUniformCrop: Boolean = true) {
         var cropX = 0
         var cropY = 0
         var croppedInput = false
+        var cropKey: UniformOcrCrop.Fingerprint? = null
         var registered = false
         val finished = AtomicBoolean(false)
         lease.retain()
@@ -518,6 +525,9 @@ class OcrEngine(private val enableUniformCrop: Boolean = true) {
                 scaled.getPixels(pixelBuffer, 0, scaledWidth, 0, 0, scaledWidth, scaledHeight)
                 val crop = UniformOcrCrop.plan(pixelBuffer, scaledWidth, scaledHeight)
                 if (crop != null) {
+                    if (enableShiftReuse) {
+                        cropKey = UniformOcrCrop.fingerprint(pixelBuffer, scaledWidth, crop)
+                    }
                     val cropped = Bitmap.createBitmap(scaled, crop.left, crop.top, crop.width, crop.height)
                     taskBitmap = cropped
                     cropX = crop.left
@@ -529,8 +539,28 @@ class OcrEngine(private val enableUniformCrop: Boolean = true) {
             }
             trace?.record("ocr_prepare", begin)
             val ocrStart = System.nanoTime()
-            try { processImageCancellable(recognizer, checkNotNull(taskBitmap), finishNative) }
-            finally { trace?.record("ocr", ocrStart) }
+            val key = cropKey
+            val reused = key?.let { synchronized(nativeLock) {
+                if (isClosed.get()) null else shiftedOcr.find(it, cropX, cropY)
+            } }
+            if (reused != null) {
+                // Raw recognition coordinates are crop-local. Grouping and
+                // cavity/color analysis below still use this frame and its offset.
+                shiftedOcrHits.incrementAndGet()
+                finishNative()
+                trace?.record("ocr_shift_cache", ocrStart)
+                reused
+            } else {
+                val fresh = try { processImageCancellable(recognizer, checkNotNull(taskBitmap), finishNative) }
+                finally { trace?.record("ocr", ocrStart) }
+                if (key != null && fresh.text.isNotBlank() && fresh.text.length <= 8192 &&
+                    fresh.textBlocks.size <= 128) {
+                    synchronized(nativeLock) {
+                        if (!isClosed.get()) shiftedOcr.put(key, cropX, cropY, fresh)
+                    }
+                }
+                fresh
+            }
         } catch (e: CancellationException) {
             if (!registered) {
                 finishNative()
@@ -1061,6 +1091,7 @@ class OcrEngine(private val enableUniformCrop: Boolean = true) {
      */
     fun close() = synchronized(nativeLock) {
         isClosed.set(true)
+        shiftedOcr.clear()
         if (nativeTasks == 0) closeRecognizers()
     }
 
