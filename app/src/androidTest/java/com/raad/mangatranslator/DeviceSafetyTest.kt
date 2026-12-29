@@ -79,7 +79,7 @@ class DeviceSafetyTest {
         } finally { bitmap.recycle() }
     }
 
-    @Test fun failedVisionCanRecoverJapaneseWhenEnglishIsEmpty() = runBlocking {
+    @Test fun failedVisionCanRecoverJapaneseWhenEnglishIsEmpty() = runBlocking<Unit> {
         val b = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
         b.eraseColor(Color.WHITE)
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 47f; color = Color.BLACK }

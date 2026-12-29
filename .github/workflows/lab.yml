@@ -2,7 +2,7 @@ name: Separate Infinix test package
 on:
   push:
     branches: [perf/viewport-2.2]
-    paths: ['.github/workflows/lab.yml', 'app/src/main/**', 'app/build.gradle.kts']
+    paths: ['.github/workflows/lab.yml', 'app/src/main/**', 'app/src/androidTest/**', 'app/build.gradle.kts']
 permissions:
   contents: read
 jobs:
