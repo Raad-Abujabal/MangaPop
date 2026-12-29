@@ -1,5 +1,16 @@
 # MangaPop 2.2.0 (28) development build
 
+## Reading while scrolling
+
+- Retain one Vision upload through a debounced browser content notification. Reconnect the UI only after validating the exact screen, language, model and credential. A scroll, pause, resize or window switch cancels the previous request.
+- Check for a newer frame once before sending an early scroll capture to the provider. Reuse the owned bitmap when possible. Completed page hits bypass this check.
+- On Android 9 and newer, verify the pixels of a translated bubble and its surroundings at the reported scroll offset before briefly showing it again. Fresh responses take priority. Carried bubbles never enter the new page cache as final translations.
+- Build MangaPop Scroll Lab as a separate package alongside the original Lab build. Both packages have temporary CI signatures. Neither requires removing another installation.
+
+See [the repeatable checks](BENCHMARK.md#browser-content-and-scroll-regressions) for measurement details.
+
+## Recovery and rendering
+
 - Use native-resolution English and auto manga OCR for Vision recovery. Isolate recovery entries from ordinary OCR, Google and successful Gemini page results.
 - Handle multiline server-sent events. Keep the STOP and complete-array checks. Trace the failure phase and counts without response text.
 - Reflow Arabic before truncation. Show the lines that fit, preserve long-press access to the complete translation and cover source corners inside the bounds. Reuse unchanged manga layouts during streaming.
