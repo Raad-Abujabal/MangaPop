@@ -139,10 +139,13 @@ class FloatingControlView(
     }
 
     fun setTranslating(translating: Boolean) {
-        post {
-            isTranslating = translating
-            updateVisualState(animate = false)
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            post { setTranslating(translating) }
+            return
         }
+        if (isTranslating == translating) return
+        isTranslating = translating
+        updateVisualState(animate = false)
     }
 
     private fun updateVisualState(animate: Boolean) {

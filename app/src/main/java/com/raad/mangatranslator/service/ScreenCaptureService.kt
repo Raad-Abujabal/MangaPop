@@ -50,6 +50,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.android.awaitFrame
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -365,6 +366,7 @@ class ScreenCaptureService : Service() {
         trace.record("layout", start, "count=${bubbles.size} overflow=${ghostOverlay?.overflowCount() ?: 0}")
     }
 
+    private val visionSlot = VisionRequestSlot(serviceScope)
     private val coordinator: TranslationPipelineCoordinator by lazy {
         TranslationPipelineCoordinator(
             scope = serviceScope,
@@ -385,7 +387,7 @@ class ScreenCaptureService : Service() {
             fetcher = { gen ->
                 executePipeline(gen)
             }
-        )
+        ).also { it.onInvalidate = visionSlot::invalidate }
     }
 
     val currentGeneration get() = coordinator.currentGeneration
@@ -936,6 +938,7 @@ class ScreenCaptureService : Service() {
     }
 
     fun triggerCapture(reason: String = "") {
+        visionSlot.invalidate(false)
         coordinator.triggerCapture(reason)
     }
 
@@ -970,6 +973,8 @@ class ScreenCaptureService : Service() {
             return withContext(trace) { executePipelineInternal(gen) }
         } finally {
             Log.i("MangaPopPerf", "gen=$gen stage=pipeline elapsed_ms=${android.os.SystemClock.elapsedRealtime() - startedAt}")
+            // Do not leave a held call behind on capture failure or a cache hit.
+            if (gen == currentGeneration.get()) visionSlot.invalidate(false)
             floatingPill?.setTranslating(false)
         }
     }
@@ -994,7 +999,12 @@ class ScreenCaptureService : Service() {
             if (hadBubbles) {
                 drainStaleFrames(session.imageReader)
                 ghostOverlay?.visibility = View.INVISIBLE
-                delay(16)
+            }
+            if (hadBubbles || visionSlot.rechecking) {
+                // Wait for the idle control and hidden translation layer to be
+                // committed by the compositor. No fixed 60 Hz assumption.
+                awaitFrame()
+                awaitFrame()
             }
             captureScreenBitmap(session, topPercent, bottomPercent, trace, route, mode, language)
         } finally {
@@ -1008,6 +1018,7 @@ class ScreenCaptureService : Service() {
             frame.bitmap?.recycle()
             return PipelineResult.TransientFailure()
         }
+        visionSlot.checkFrame(signature, geminiKey)
         if (hadBubbles && signature.isVisuallyIdentical(lastFrameSignature)) {
             frame.bitmap?.recycle()
             trace.record("unchanged", captureStart)
@@ -1037,7 +1048,7 @@ class ScreenCaptureService : Service() {
             if (useGemini) {
                 // In novel mode, try local OCR plus a single text-only Gemini request.
                 // Keep the original bitmap for Vision fallback if OCR or translation fails.
-                if (readingMode == "novel" && selectedLanguage == "en" &&
+                if (!visionSlot.rechecking && readingMode == "novel" && selectedLanguage == "en" &&
                     geminiTextBackoff.isAllowed(android.os.SystemClock.elapsedRealtime())) {
                     val fast = runLocalOcrAndTranslation(croppedBitmap, safeTop, gen, signature, geminiLease, geminiKey)
                     if (fast is PipelineResult.Success) return fast
@@ -1072,15 +1083,16 @@ class ScreenCaptureService : Service() {
                         trace.record("enrich", start, "count=${extra.size}")
                     }
                     val results = try {
-                        translationEngine.translateWithGeminiVision(
-                            croppedBitmap, safeTop, geminiKey, mode, bitmapLease = geminiLease
-                        ) { preview ->
-                            withContext(Dispatchers.Main.immediate) {
-                                if (gen == currentGeneration.get()) {
-                                    enrichNew(preview)
-                                    if (gen == currentGeneration.get()) renderMeasured(enriched.toList(), false)
-                                }
+                        visionSlot.translate(signature, geminiKey, trace, geminiLease, preview = { preview ->
+                            if (gen == currentGeneration.get()) {
+                                enrichNew(preview)
+                                if (gen == currentGeneration.get()) renderMeasured(enriched.toList(), false)
                             }
+                        }) { publish ->
+                            translationEngine.translateWithGeminiVision(
+                                croppedBitmap, safeTop, geminiKey, mode,
+                                bitmapLease = geminiLease, onPreview = publish
+                            )
                         }
                     } finally {
                         Log.i("MangaPopPerf", "gen=$gen stage=gemini_vision elapsed_ms=${android.os.SystemClock.elapsedRealtime() - visionStartedAt}")

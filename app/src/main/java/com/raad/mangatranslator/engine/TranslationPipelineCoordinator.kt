@@ -65,7 +65,12 @@ class TranslationPipelineCoordinator(
     private var retryJob: Job? = null
     private var retryCount = 0
 
-    private fun invalidate() {
+    // A content hint may preserve only the transport during an exact frame
+    // recheck. Subscriber cancellation and generation invalidation are unconditional.
+    internal var onInvalidate: (Boolean) -> Unit = {}
+
+    private fun invalidate(contentHint: Boolean = false) {
+        onInvalidate(contentHint && isCapturing)
         synchronized(lock) {
             retryJob?.cancel()
             retryJob = null
@@ -124,7 +129,7 @@ class TranslationPipelineCoordinator(
         log("Event: onContentChanged (clearOverlay=$clearOverlay)")
         if (!isActive.get() || isScrolling.get()) return
 
-        invalidate()
+        invalidate(contentHint = !clearOverlay)
         if (clearOverlay) renderer.clearOverlay()
 
         triggerCapture("content_changed")
