@@ -7,6 +7,38 @@ import java.security.MessageDigest
 internal class ScreenPixels {
     private var scratch: ByteBuffer? = null
     private val digest = MessageDigest.getInstance("SHA-256")
+    private var row = IntArray(0)
+
+    /** A whole page may move between solid margins when a browser bar toggles.
+     * Encode every removed pixel by its color and run length. Hash the rest
+     * once, never sample through text or retain a copy of the page. */
+    fun describe(pixels: ByteBuffer, width: Int, height: Int, cropTop: Int): PagePixels {
+        require(width > 0 && height > 0 && pixels.remaining().toLong() == width * 4L * height)
+        val data = pixels.duplicate()
+        val base = data.position()
+        val stride = width * 4
+        val color = data.getInt(base)
+        val words = data.asIntBuffer()
+        val end = data.limit()
+        fun plain(y: Int): Boolean {
+            val start = base + y * stride
+            if (data.getInt(start) != color || data.getInt(start + stride - 4) != color) return false
+            if (row.size != width) row = IntArray(width)
+            words.position(y * width)
+            words.get(row)
+            for (x in row.indices) if (row[x] != color) return false
+            return true
+        }
+        val limit = minOf(256, height / 3)
+        var above = 0
+        var below = 0
+        while (above < limit && plain(above)) above++
+        while (below < limit && plain(height - 1 - below)) below++
+        row.fill(0)
+        data.position(base + above * stride)
+        data.limit(end - below * stride)
+        return PagePixels(fingerprint(data), if (above + below == 0) 0 else color, above, below, cropTop)
+    }
 
     fun pack(buffer: ByteBuffer, rowStride: Int, width: Int, top: Int, height: Int): ByteBuffer {
         val bytes = Math.multiplyExact(width, 4)
@@ -38,6 +70,17 @@ internal class ScreenPixels {
         digest.reset()
         digest.update(pixels.duplicate())
         return java.util.Base64.getEncoder().encodeToString(digest.digest())
+    }
+}
+
+/** Only color, lengths and a digest are kept. The exact key includes position. */
+data class PagePixels(val digest: String, val color: Int, val above: Int, val below: Int, val cropTop: Int) {
+    val exact: String = "$digest:$color:$above:$below:$cropTop"
+
+    fun shiftTo(next: PagePixels): Int? {
+        if (cropTop != next.cropTop || color != next.color || digest != next.digest ||
+            above + below != next.above + next.below) return null
+        return (next.above - above).takeIf { it != 0 }
     }
 }
 

@@ -22,6 +22,77 @@ import java.nio.ByteBuffer
 /** Sustained local processing on a disposable runner. Never opens the user's reader or network. */
 @RunWith(AndroidJUnit4::class)
 class RepeatedPageTest {
+    @Test fun exactMarginsReplayAfterToolbarShiftWithoutMovingCachedBoxes() {
+        val pixels = ScreenPixels()
+        val cache = FrameReplayCache(24)
+        val w = 1080
+        val h = 1925
+        val crop = 341
+        val bytes = ByteBuffer.allocateDirect(w * h * 4)
+        val image = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(image)
+        val paint = Paint().apply { color = Color.BLACK }
+        fun draw(dy: Int) {
+            image.eraseColor(Color.WHITE)
+            canvas.drawRect(172f, 38f + dy, 780f, 1712f + dy, paint)
+            bytes.clear()
+            image.copyPixelsToBuffer(bytes)
+            bytes.flip()
+        }
+        fun current(): FrameSignature {
+            val page = pixels.describe(bytes, w, h, crop)
+            return FrameSignature("screen|341|gemini_model|ar", w, h, "manga", "en",
+                0L, intArrayOf(), exactDigest = page.exact, pagePixels = page)
+        }
+        try {
+            draw(0)
+            val base = current()
+            val reference = FrameReplayCache(24)
+            fun legacy() = base.copy(exactDigest = pixels.fingerprint(bytes), pagePixels = null)
+            val bubble = TranslatedBubble(Rect(221, 500, 709, 640), "", "انتظرني",
+                cavityLeft = 180, cavityRight = 760, cavityTop = 470, cavityBottom = 700,
+                isUniformBalloon = true)
+            reference.put(legacy(), listOf(bubble))
+            assertEquals(bubble, reference.findMatch(legacy())!!.single())
+            cache.put(base, listOf(bubble))
+            draw(168)
+            val target = current()
+            assertFalse(base.isVisuallyIdentical(target))
+            val shifted = cache.findMatch(target)!!.single()
+            assertEquals(Rect(221, 668, 709, 808), shifted.bounds)
+            assertEquals(638, shifted.cavityTop)
+            assertEquals(868, shifted.cavityBottom)
+            assertEquals(500, cache.findMatch(base)!!.single().bounds.top)
+            assertNull(cache.findMatch(target.copy(sessionId = "screen|341|gtx|ar")))
+            assertNull(cache.findMatch(target.copy(language = "ko")))
+            val fallbackOnly = FrameReplayCache(4)
+            fallbackOnly.put(base.recoveryRoute(), listOf(bubble))
+            assertNull(fallbackOnly.findMatch(base))
+            assertNull(fallbackOnly.findMatch(base.copy(sessionId = "screen|341|gtx|ar")))
+            assertNull(fallbackOnly.findMatch(base.copy(sessionId = "screen|341|gemini_other|ar").recoveryRoute()))
+            assertEquals(bubble, fallbackOnly.findMatch(base.recoveryRoute())!!.single())
+            assertNull(cache.findMatch(target.copy(readingMode = "novel")))
+            val fullUs = mutableListOf<Long>()
+            val movedUs = mutableListOf<Long>()
+            fun measure(i: Int, moved: Boolean) {
+                val start = System.nanoTime()
+                val result = if (moved) cache.findMatch(current()) else reference.findMatch(legacy())
+                val elapsed = (System.nanoTime() - start) / 1000
+                if (moved) assertEquals(shifted, result!!.single()) else assertNull(result)
+                if (i >= 4) (if (moved) movedUs else fullUs).add(elapsed)
+            }
+            repeat(24) { i ->
+                measure(i, i % 2 == 0)
+                measure(i, i % 2 != 0)
+            }
+            bytes.putInt((973 * w + 561) * 4, Color.RED)
+            assertNull(cache.findMatch(current()))
+            assertEquals(1, cache.size())
+            Log.i("MPDevice", "exactShift dy=168 n=20 oldHits=0 movedHits=20 changedHits=0 " +
+                "missP50us=${fullUs.sorted()[9]} hitP50us=${movedUs.sorted()[9]}")
+        } finally { image.recycle() }
+    }
+
     @Test fun boundedReplayAndNativeOwnership() = runBlocking {
         if (InstrumentationRegistry.getArguments().getString("cloud") != "yes") return@runBlocking
         val engine = OcrEngine()

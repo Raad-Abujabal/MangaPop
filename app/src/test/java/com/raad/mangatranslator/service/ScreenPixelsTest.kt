@@ -31,6 +31,45 @@ class ScreenPixelsTest {
     fun truncatedPlaneIsRejected() {
         pixels.pack(ByteBuffer.allocate(12), 8, 2, 0, 2)
     }
+    @Test fun contentChangesCountOnlyKnownAndroidDeliveryTime() {
+        fun waitFor(event: Long) = ScrollAccessibilityService.remainingQuietMs(180L, event, 2_000L)
+        assertEquals(180L, waitFor(0))
+        assertEquals(180L, waitFor(2_001))
+        assertEquals(173L, waitFor(1_993))
+        assertEquals(140L, waitFor(1_960))
+        assertEquals(140L, waitFor(200))
+    }
+
+    @Test fun marginOffsetsRequireEveryContentPixelAndBothBorders() {
+        val w = 17
+        val h = 80
+        fun frame(offset: Int, change: Int = -1, fill: Int = -1): PagePixels {
+            val bytes = ByteBuffer.allocateDirect(8 + w * h * 4)
+            bytes.position(8)
+            repeat(h * w) { i ->
+                val y = i / w - offset
+                bytes.putInt(when {
+                    i == change -> 123
+                    y in 0..54 -> 1 + y * w + i % w
+                    else -> fill
+                })
+            }
+            bytes.position(8)
+            return pixels.describe(bytes, w, h, 501).also { assertEquals(8, bytes.position()) }
+        }
+        val base = frame(3)
+        val next = frame(18)
+        assertNotEquals(base.exact, next.exact)
+        assertEquals(15, base.shiftTo(next))
+        assertEquals(-15, next.shiftTo(base))
+        assertNull(base.shiftTo(frame(18, fill = 0)))
+        assertNull(base.shiftTo(next.copy(cropTop = 502)))
+        assertNull(base.shiftTo(frame(18, 7)))
+        assertNull(base.shiftTo(frame(18, 41 * w + 3)))
+        assertNull(base.shiftTo(frame(18, 79 * w + 6)))
+        assertNull(base.shiftTo(frame(27))) // bottom of content has scrolled out
+    }
+
     @Test fun fastAndSparseScrollHaveDifferentBoundedWindows() {
         val m = MotionWindow()
         assertEquals(112L, m.settle(1500))

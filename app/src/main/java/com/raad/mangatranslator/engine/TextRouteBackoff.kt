@@ -27,17 +27,26 @@ class TextRouteBackoff(private val durationMs: Long = 30_000L) {
     }
 }
 
-/** Bounds only the initial silence for small SSE requests. A slow valid
- * response raises the allowance for subsequent pages in this session. */
+/** Limit silence only after the upload. Medium images must first establish
+ * a working route. No shortened deadline for unknown or very large bodies. */
 internal class VisionHeaderBudget {
-    @Volatile private var observed = 0L
+    private val medium = 131_073L..524_288L
+    private var observed = 0L
+    private var mediumSuccesses = 0
 
-    fun forBytes(bytes: Long): Long = when {
-        bytes !in 1L..131_072L -> 20_000L
+    @Synchronized fun forBytes(bytes: Long): Long = when {
+        bytes !in 1L..medium.last -> 20_000L
+        bytes in medium && mediumSuccesses < 3 -> 20_000L
         else -> maxOf(14_500L, observed + 4_000L).coerceAtMost(20_000L)
     }
 
-    fun observe(milliseconds: Long) {
-        if (milliseconds > 0) observed = maxOf(observed, milliseconds.coerceAtMost(20_000L))
+    @Synchronized fun observe(milliseconds: Long, bytes: Long) {
+        if (milliseconds <= 0 || bytes <= 0) return
+        observed = maxOf(observed, milliseconds.coerceAtMost(20_000L))
+        if (bytes in medium) mediumSuccesses = minOf(mediumSuccesses + 1, 3)
+    }
+
+    @Synchronized fun stalled() {
+        mediumSuccesses = 0
     }
 }

@@ -12,6 +12,7 @@ import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
@@ -77,14 +78,19 @@ data class FrameSignature(
     val regionLuminances: IntArray,
     val pixelHash: Long? = null,
     val fineGridLuminances: IntArray? = null,
-    val exactDigest: String? = null
+    val exactDigest: String? = null,
+    val pagePixels: PagePixels? = null
 ) {
+    // The native Vision rescue is neither a regular Google result nor a
+    // successful Gemini response. Keep its model and provider provenance.
+    fun recoveryRoute(): FrameSignature = copy(sessionId = "$sessionId|recovery_gtx")
+
+    fun sameViewport(other: FrameSignature): Boolean =
+        sessionId == other.sessionId && width == other.width && height == other.height &&
+            readingMode == other.readingMode && language == other.language
+
     fun isVisuallyIdentical(other: FrameSignature?): Boolean {
-        if (other == null) return false
-        if (sessionId != other.sessionId || width != other.width || height != other.height ||
-            readingMode != other.readingMode || language != other.language) {
-            return false
-        }
+        if (other == null || !sameViewport(other)) return false
         if (exactDigest != null || other.exactDigest != null) return exactDigest == other.exactDigest
         if (regionLuminances.size != other.regionLuminances.size) return false
 
@@ -255,10 +261,38 @@ class FrameReplayCache(private val maxPages: Int = 24) {
 
     fun findMatch(candidate: FrameSignature): List<TranslatedBubble>? = synchronized(lock) {
         val index = entries.indexOfFirst { it.signature.isVisuallyIdentical(candidate) }
-        if (index == -1) return null
+        if (index == -1) return shiftedMatch(candidate)
         val matched = entries.removeAt(index)
         entries.addLast(matched) // promote to MRU
         matched.bubbles
+    }
+
+    // A shifted replay is a new list. The entry stays anchored to the original
+    // coordinates, so going back and forth never accumulates offsets.
+    private fun shiftedMatch(candidate: FrameSignature): List<TranslatedBubble>? {
+        val next = candidate.pagePixels ?: return null
+        if (candidate.exactDigest != next.exact || next.above + next.below == 0) return null
+        val top = next.cropTop
+        val bottom = top + candidate.height
+        for (i in entries.indices.reversed()) {
+            val entry = entries[i]
+            val prev = entry.signature.pagePixels ?: continue
+            if (!candidate.sameViewport(entry.signature) || entry.signature.exactDigest != prev.exact) continue
+            val dy = prev.shiftTo(next) ?: continue
+            if (entry.bubbles.any { b ->
+                    b.bounds.top + dy < top || b.bounds.bottom + dy > bottom ||
+                        b.bounds.bottom <= top + prev.above || b.bounds.top >= bottom - prev.below
+                }) continue
+            entries.removeAt(i)
+            entries.addLast(entry)
+            return entry.bubbles.map { b ->
+                val moved = Rect(b.bounds).apply { offset(0, dy) }
+                if (b.hasValidCavity) b.copy(bounds = moved,
+                    cavityTop = max(top, b.cavityTop + dy), cavityBottom = min(bottom, b.cavityBottom + dy))
+                else b.copy(bounds = moved)
+            }
+        }
+        return null
     }
 
     fun put(signature: FrameSignature, bubbles: List<TranslatedBubble>) = synchronized(lock) {
@@ -1067,8 +1101,16 @@ class ScreenCaptureService : Service() {
                 }
             }
 
-            // A Google fallback must never become a Gemini page-cache hit on the next attempt.
-            val fallback = if (useGemini) signature.copy(sessionId = "${session.sessionId}|$safeTop|gtx|ar") else signature
+            if (gen != currentGeneration.get()) return PipelineResult.TransientFailure()
+            val fallback = if (useGemini) signature.recoveryRoute() else signature
+            if (useGemini) {
+                val lookup = System.nanoTime()
+                frameReplayCache.findMatch(fallback)?.let { prior ->
+                    trace.record("recovery_cache", lookup, "count=${prior.size}")
+                    lastFrameSignature = fallback
+                    return PipelineResult.Success(prior, signature.dHash)
+                }
+            }
             runLocalOcrAndTranslation(croppedBitmap, safeTop, gen, fallback, geminiLease, recoverEmptyVision = useGemini)
         } finally {
             geminiLease.finish()
@@ -1239,11 +1281,11 @@ class ScreenCaptureService : Service() {
                                 .coerceIn(1, it.height - top)
                             val data = pixels.pack(plane.buffer, plane.rowStride, w, top, h)
                             val hashStart = System.nanoTime()
-                            val digest = pixels.fingerprint(data)
+                            val page = pixels.describe(data, w, h, top)
                             trace.record("fingerprint", hashStart)
                             val signature = FrameSignature(
                                 "${session.sessionId}|$top|$route|ar", w, h,
-                                mode, language, 0L, intArrayOf(), exactDigest = digest
+                                mode, language, 0L, intArrayOf(), exactDigest = page.exact, pagePixels = page
                             )
                             // Reuse a complete page before allocating the ~8 MiB ROI. The
                             // exact lookup is synchronized. The main thread rechecks generation.

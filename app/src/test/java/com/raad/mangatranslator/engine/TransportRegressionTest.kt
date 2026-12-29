@@ -1,5 +1,6 @@
 package com.raad.mangatranslator.engine
 
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
@@ -46,6 +47,41 @@ class TransportRegressionTest {
             assertNotNull(result.items)
             assertTrue(result.items!!.isEmpty())
             assertEquals(1, server.requestCount)
+        }
+    }
+
+    @Test fun mediumSilentUploadOnLearnedRouteVersusColdRoute() = runBlocking<Unit> {
+        MockWebServer().use { server ->
+            val warm = TranslationEngine()
+            val cold = TranslationEngine()
+            val body = ByteArray(428_693).toRequestBody()
+            val url = server.url("/stream")
+            suspend fun probe(engine: TranslationEngine, index: Long) =
+                engine.streamVision(PageTrace(index).request(Request.Builder().url(url).post(body),
+                    "vision"), 1080, 1925, 0) {}
+            val page = """[{"box_2d":[20,10,70,400],"translation":"انتظر هنا"}]"""
+            val quoted = com.google.gson.Gson().toJson(page)
+            val event = """data: {"candidates":[{"content":{"parts":[{"text":$quoted}]},"finishReason":"STOP"}]}"""
+            repeat(3) {
+                server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
+                    .setBody(event + "\n\n"))
+                assertEquals(1, probe(warm, it.toLong()).items?.size)
+            }
+            repeat(2) {
+                server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
+            }
+            suspend fun time(engine: TranslationEngine, index: Long): Long {
+                val start = System.nanoTime()
+                assertNull(withTimeout(26_000) { probe(engine, index) }.items)
+                return (System.nanoTime() - start) / 1_000_000
+            }
+            val baseline = async { time(cold, 4) }
+            val candidate = async { time(warm, 5) }
+            val before = baseline.await()
+            val after = candidate.await()
+            println("Vision silent 428693B coldMs=$before trainedMs=$after calls=${server.requestCount}")
+            assertTrue("warm=$after cold=$before", after in 14_400L..18_999L && before - after >= 1_000)
+            assertEquals(5, server.requestCount)
         }
     }
 

@@ -746,7 +746,8 @@ class TranslationEngine(
                         val start = System.nanoTime()
                         delay(budget)
                         if (waiting.compareAndSet(true, false)) {
-                            http.trace.record("vision_stall", start, "budget_ms=$budget")
+                            headerBudget.stalled()
+                            http.trace.record("vision_stall", start, "budget_ms=$budget bytes=$size")
                             call.cancel()
                         }
                     }
@@ -765,7 +766,6 @@ class TranslationEngine(
                             if (cont.isActive) cont.resume(StreamReply())
                             return
                         }
-                        if (response.isSuccessful) headerBudget.observe(response.receivedResponseAtMillis - response.sentRequestAtMillis)
                         val trace = cont.context[PageTrace]
                         val reply = try {
                             response.use { res ->
@@ -814,6 +814,11 @@ class TranslationEngine(
                                 trace?.record(kind, System.nanoTime(), "error=${e.javaClass.simpleName}")
                             }
                             StreamReply()
+                        }
+                        // Malformed HTTP 200 streams and cancelled previews are not
+                        // evidence of a successful translation at this image size.
+                        if (cont.isActive && http != null && !reply.items.isNullOrEmpty()) {
+                            headerBudget.observe(http.headerWaitMs, http.requestBytes)
                         }
                         if (cont.isActive) cont.resume(reply)
                     }

@@ -19,6 +19,12 @@ class ScrollAccessibilityService : AccessibilityService() {
         private const val TAG = "ScrollAccessibility"
         private const val WINDOW_STATE_SETTLE_DELAY_MS = 180L
         private const val CONTENT_CHANGE_DEBOUNCE_MS = 180L
+        private const val DELIVERY_WINDOW_MS = 40L
+
+        internal fun remainingQuietMs(window: Long, eventTime: Long, now: Long): Long {
+            val age = if (eventTime > 0 && now >= eventTime) now - eventTime else 0L
+            return window - age.coerceAtMost(minOf(DELIVERY_WINDOW_MS, window))
+        }
 
         @Volatile
         var isServiceRunning = false
@@ -126,7 +132,7 @@ class ScrollAccessibilityService : AccessibilityService() {
                 AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
                 AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
             feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
-            notificationTimeout = 40
+            notificationTimeout = DELIVERY_WINDOW_MS
             flags = AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
                 AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
         }
@@ -162,7 +168,8 @@ class ScrollAccessibilityService : AccessibilityService() {
                 ScreenCaptureService.instance?.notePageSignal(event.eventTime)
                 ScreenCaptureService.instance?.invalidateContent(clearOverlay = true)
                 handler.removeCallbacks(contentChangeRunnable)
-                handler.postDelayed(contentChangeRunnable, WINDOW_STATE_SETTLE_DELAY_MS)
+                handler.postDelayed(contentChangeRunnable,
+                    remainingQuietMs(WINDOW_STATE_SETTLE_DELAY_MS, event.eventTime, SystemClock.uptimeMillis()))
             }
 
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
@@ -219,7 +226,8 @@ class ScrollAccessibilityService : AccessibilityService() {
                 // on every noisy DOM mutation; let `contentChangeRunnable` invalidate and capture
                 // when the page settles.
                 handler.removeCallbacks(contentChangeRunnable)
-                handler.postDelayed(contentChangeRunnable, CONTENT_CHANGE_DEBOUNCE_MS)
+                handler.postDelayed(contentChangeRunnable,
+                    remainingQuietMs(CONTENT_CHANGE_DEBOUNCE_MS, event.eventTime, SystemClock.uptimeMillis()))
             }
             else -> Unit
         }
