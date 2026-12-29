@@ -1020,7 +1020,7 @@ class ScreenCaptureService : Service() {
 
             // A Google fallback must never become a Gemini page-cache hit on the next attempt.
             val fallback = if (useGemini) signature.copy(sessionId = "${session.sessionId}|$safeTop|gtx|ar") else signature
-            runLocalOcrAndTranslation(croppedBitmap, safeTop, gen, fallback, geminiLease)
+            runLocalOcrAndTranslation(croppedBitmap, safeTop, gen, fallback, geminiLease, recoverEmptyVision = useGemini)
         } finally {
             geminiLease.finish()
         }
@@ -1032,18 +1032,21 @@ class ScreenCaptureService : Service() {
         gen: Long,
         signature: FrameSignature,
         lease: CompletionLease,
-        geminiTextKey: String? = null
+        geminiTextKey: String? = null,
+        recoverEmptyVision: Boolean = false
     ): PipelineResult {
         val ocrStartedAt = System.nanoTime()
-        val ocrKey = listOf(signature.width, signature.height, topCropPx, selectedLanguage, readingMode, signature.exactDigest).joinToString("|")
-        val cachedOcr = ocrPages[ocrKey]
+        val ocrKey = listOf(signature.width, signature.height, topCropPx, selectedLanguage, readingMode, recoverEmptyVision && selectedLanguage == "en", signature.exactDigest).joinToString("|")
+        val cachedOcr = ocrPages[ocrKey] ?: if (recoverEmptyVision && selectedLanguage == "en") {
+            ocrPages[listOf(signature.width, signature.height, topCropPx, selectedLanguage, readingMode, false, signature.exactDigest).joinToString("|")]
+        } else null
         val ocrResult = if (cachedOcr != null) {
             activeTrace?.record("ocr_cache", ocrStartedAt)
             cachedOcr
         } else {
             ocrEngine.recognizeText(
                 bitmap = croppedBitmap, language = selectedLanguage, topOffsetPx = topCropPx,
-                readingMode = readingMode, parentLease = lease
+                readingMode = readingMode, parentLease = lease, recoverEmptyVision = recoverEmptyVision
             ).also { if (it is OcrResult.Success) ocrPages[ocrKey] = it }
         }
         activeTrace?.record("local_ocr", ocrStartedAt)
@@ -1102,7 +1105,7 @@ class ScreenCaptureService : Service() {
                         }
                         geminiTextBackoff.recordSuccess()
                         textResult
-                    } else translationEngine.translateBatchDetailed(texts, selectedLanguage, "ar") { partial ->
+                    } else translationEngine.translateBatchDetailed(texts, ocrResult.recoveredLanguage ?: selectedLanguage, "ar") { partial ->
                         val ready = bubblesFor(partial)
                         withContext(Dispatchers.Main.immediate) {
                             if (ready.isNotEmpty() && gen == currentGeneration.get()) renderMeasured(ready, false)

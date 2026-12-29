@@ -26,3 +26,18 @@ class TextRouteBackoff(private val durationMs: Long = 30_000L) {
         retryAtMs = 0L
     }
 }
+
+/** Bounds only the initial silence for small SSE requests. A slow valid
+ * response raises the allowance for subsequent pages in this session. */
+internal class VisionHeaderBudget {
+    @Volatile private var observed = 0L
+
+    fun forBytes(bytes: Long): Long = when {
+        bytes !in 1L..131_072L -> 20_000L
+        else -> maxOf(14_500L, observed + 4_000L).coerceAtMost(20_000L)
+    }
+
+    fun observe(milliseconds: Long) {
+        if (milliseconds > 0) observed = maxOf(observed, milliseconds.coerceAtMost(20_000L))
+    }
+}

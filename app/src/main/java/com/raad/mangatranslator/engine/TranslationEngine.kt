@@ -99,6 +99,7 @@ class TranslationEngine(
 
     val actualNetworkCallCount = AtomicInteger(0)
 
+    private val headerBudget = VisionHeaderBudget()
     private val visionCooldown = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var streamingAvailable = true
     private val cooldownDeadline = java.util.concurrent.atomic.AtomicLong(0L)
@@ -709,13 +710,37 @@ class TranslationEngine(
         try {
             suspendCancellableCoroutine<StreamReply> { cont ->
                 val call = geminiCalls.newCall(request)
-                cont.invokeOnCancellation { call.cancel() }
+                // Only time silence after the upload. Do not impose a new limit on
+                // DNS, connecting, uploading or consuming a stream in progress.
+                val http = request.tag(HttpTrace::class.java)
+                val waiting = java.util.concurrent.atomic.AtomicBoolean(true)
+                val watchdog = if (http == null) null else launch {
+                    val size = http.uploaded.await()
+                    val budget = headerBudget.forBytes(size)
+                    if (budget < 20_000L) {
+                        val start = System.nanoTime()
+                        delay(budget)
+                        if (waiting.compareAndSet(true, false)) {
+                            http.trace.record("vision_stall", start, "budget_ms=$budget")
+                            call.cancel()
+                        }
+                    }
+                }
+                cont.invokeOnCancellation { watchdog?.cancel(); call.cancel() }
                 call.enqueue(object : Callback {
                     override fun onFailure(call: Call, e: IOException) {
+                        watchdog?.cancel()
                         if (cont.isActive) cont.resume(StreamReply())
                     }
-
                     override fun onResponse(call: Call, response: Response) {
+                        val timely = waiting.compareAndSet(true, false)
+                        watchdog?.cancel()
+                        if (!timely) {
+                            response.close()
+                            if (cont.isActive) cont.resume(StreamReply())
+                            return
+                        }
+                        if (response.isSuccessful) headerBudget.observe(response.receivedResponseAtMillis - response.sentRequestAtMillis)
                         val trace = cont.context[PageTrace]
                         val reply = try {
                             response.use { res ->

@@ -24,6 +24,7 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-34' 'build-tools;34.0.0'
           sed -i 's/applicationIdSuffix = ".perf"/applicationIdSuffix = ".perf.lab"/' app/build.gradle.kts
           sed -i 's/name="app_name">MangaPop/name="app_name">MangaPop Lab/' app/src/main/res/values/strings.xml
+          sed -i 's/android:label="@string\/app_name"/android:label="MangaPop Lab"/' app/src/main/AndroidManifest.xml
           bash gradlew --no-daemon --console=plain -PdeviceBuild=true assembleRelease assembleReleaseAndroidTest
           tools="$ANDROID_HOME/build-tools/34.0.0"
           mkdir build-lab

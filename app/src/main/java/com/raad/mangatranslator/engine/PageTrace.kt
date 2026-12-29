@@ -50,6 +50,7 @@ internal class HttpTrace(
     private var dns = 0L
     private var connect = 0L
     private var sent = start
+    val uploaded = kotlinx.coroutines.CompletableDeferred<Long>()
     private var upload = 0L
     private var requestBytes = 0L
     private var responseBytes = 0L
@@ -71,6 +72,7 @@ internal class HttpTrace(
     override fun requestBodyStart(call: Call) { upload = System.nanoTime() }
     override fun requestBodyEnd(call: Call, byteCount: Long) {
         requestBytes = byteCount
+        uploaded.complete(byteCount)
         sent = System.nanoTime()
         if (upload != 0L) trace.record("upload", upload, "$fields bytes=$byteCount")
     }

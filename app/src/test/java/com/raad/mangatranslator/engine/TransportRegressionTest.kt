@@ -4,6 +4,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.*
@@ -44,6 +45,24 @@ class TransportRegressionTest {
             val result = withTimeout(2000) { TranslationEngine().streamVision(request, 100, 100, 0) { fail() } }
             assertNotNull(result.items)
             assertTrue(result.items!!.isEmpty())
+            assertEquals(1, server.requestCount)
+        }
+    }
+
+    @Test fun stalledVisionEndsAfterUploadWithNoSecondRequest() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
+            val trace = PageTrace(1L)
+            val request = trace.request(Request.Builder().url(server.url("/stream"))
+                .post(ByteArray(76_000).toRequestBody()), "vision")
+            val begin = System.nanoTime()
+            val result = withTimeout(19_000) {
+                TranslationEngine().streamVision(request, 100, 100, 0) { fail() }
+            }
+            val elapsed = (System.nanoTime() - begin) / 1_000_000
+            println("Vision after silent upload $elapsed ms")
+            assertTrue(elapsed in 14_400L..18_999L)
+            assertNull(result.items)
             assertEquals(1, server.requestCount)
         }
     }

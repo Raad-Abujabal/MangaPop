@@ -25,7 +25,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 sealed class OcrResult {
-    data class Success(val candidates: List<BubbleCandidate>) : OcrResult()
+    data class Success(val candidates: List<BubbleCandidate>, val recoveredLanguage: String? = null) : OcrResult()
     object Empty : OcrResult()
     data class Failure(val error: Throwable) : OcrResult()
 }
@@ -398,7 +398,8 @@ class OcrEngine {
         topOffsetPx: Int,
         readingMode: String = "novel", // "novel" or "manga"
         recycleInputOnComplete: Boolean = false,
-        parentLease: CompletionLease? = null
+        parentLease: CompletionLease? = null,
+        recoverEmptyVision: Boolean = false
     ): OcrResult {
         parentLease?.retain()
         val lease = CompletionLease {
@@ -408,18 +409,19 @@ class OcrEngine {
         return try {
             withContext(Dispatchers.Default) {
                 val initial = recognizeOwned(bitmap, language, topOffsetPx, readingMode, lease)
-                if (initial !== OcrResult.Empty || language != "auto") return@withContext initial
+                val rescue = recoverEmptyVision && language == "en"
+                if (initial !== OcrResult.Empty || (language != "auto" && !rescue)) return@withContext initial
                 // Auto historically used Latin only. Only retry an empty result. Never
                 // override the reader's language or run several native tasks at once.
                 for (script in AutoScript.retryOrder) {
                     coroutineContext.ensureActive()
                     val start = System.nanoTime()
-                    val attempt = recognizeOwned(bitmap, script, topOffsetPx, readingMode, lease)
+                    val attempt = recognizeOwned(bitmap, script, topOffsetPx, readingMode, lease, nativeSize = rescue)
                     val matches = (attempt as? OcrResult.Success)?.candidates?.filter {
                         AutoScript.matches(script, it.text)
                     }.orEmpty()
                     coroutineContext[PageTrace]?.record("ocr_retry", start, "lang=$script count=${matches.size}")
-                    if (matches.isNotEmpty()) return@withContext OcrResult.Success(matches)
+                    if (matches.isNotEmpty()) return@withContext OcrResult.Success(matches, script.takeIf { rescue })
                     if (attempt is OcrResult.Failure) return@withContext attempt
                 }
                 initial
@@ -434,7 +436,8 @@ class OcrEngine {
         language: String,
         topOffsetPx: Int,
         readingMode: String,
-        lease: CompletionLease
+        lease: CompletionLease,
+        nativeSize: Boolean = false
     ): OcrResult {
         if (isClosed.get()) return OcrResult.Failure(IllegalStateException("OcrEngine is closed"))
         if (bitmap.isRecycled) return OcrResult.Failure(IllegalStateException("Input bitmap already recycled"))
@@ -442,7 +445,7 @@ class OcrEngine {
         val isNovel = readingMode == "novel"
 
         // Scale setup: novels need full 1.0x resolution for small font accuracy; manga dialogues use 0.5x
-        val scale = if (isNovel) 1.0f else 0.5f
+        val scale = if (isNovel || nativeSize) 1.0f else 0.5f
         val scaledWidth = max(10, (bitmap.width * scale).roundToInt())
         val scaledHeight = max(10, (bitmap.height * scale).roundToInt())
 

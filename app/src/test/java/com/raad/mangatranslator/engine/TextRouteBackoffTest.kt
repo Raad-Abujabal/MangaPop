@@ -32,4 +32,16 @@ class TextRouteBackoffTest {
         route.observedNetwork(610L)
         assertEquals(short, route.requestBudgetMs(2, 30))
     }
+
+    @Test fun headerBudgetProtectsLargePagesAndSlowSuccesses() {
+        val budget = VisionHeaderBudget()
+        assertEquals(20_000L, budget.forBytes(500_000))
+        assertEquals(14_500L, budget.forBytes(76_281))
+        budget.observe(12_150)
+        assertEquals(16_150L, budget.forBytes(64_003))
+        budget.observe(890)
+        assertEquals(16_150L, budget.forBytes(64_003))
+        budget.observe(18_000)
+        assertEquals(20_000L, budget.forBytes(64_003))
+    }
 }

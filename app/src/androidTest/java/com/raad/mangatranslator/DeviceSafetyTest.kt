@@ -78,4 +78,25 @@ class DeviceSafetyTest {
             assertEquals(1, calls.get())
         } finally { bitmap.recycle() }
     }
+
+    @Test fun failedVisionCanRecoverJapaneseWhenEnglishIsEmpty() = runBlocking {
+        val b = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        b.eraseColor(Color.WHITE)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 47f; color = Color.BLACK }
+        val canvas = Canvas(b)
+        canvas.drawText("ここで待ってください。", 170f, 510f, p)
+        canvas.drawText("明日また会いましょう。", 135f, 1270f, p)
+        val engine = OcrEngine()
+        try {
+            val base = engine.recognizeText(b, "en", 0, "manga")
+            val result = engine.recognizeText(b, "en", 0, "manga", recoverEmptyVision = true)
+            assertTrue(result is OcrResult.Success)
+            val success = result as OcrResult.Success
+            if (base === OcrResult.Empty) {
+                assertEquals("ja", success.recoveredLanguage)
+                assertTrue(success.candidates.any { it.text.contains("待") })
+            } else assertNull(success.recoveredLanguage)
+            android.util.Log.i("MPDevice", "rescue empty=${base === OcrResult.Empty} recovered=${success.recoveredLanguage}")
+        } finally { engine.close(); b.recycle() }
+    }
 }
