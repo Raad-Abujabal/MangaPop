@@ -2,7 +2,7 @@ name: MangaPop device builds
 on:
   push:
     branches:
-      - perf/infinix-2.1.0
+      - perf/viewport-2.2
     paths-ignore:
       - '.github/workflows/publish-*.yml'
       - 'tools/windows-update/**'
@@ -123,6 +123,6 @@ jobs:
           adb shell wm dismiss-keyguard
           adb install -t product/app-release.apk
           adb install -t suite/app-release-androidTest.apk
-          adb shell am instrument -w -e cloud yes com.raad.mangatranslator.perf.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/results"
-          adb logcat -d -s MPDevice:I
+          adb shell am instrument -w -e class com.raad.mangatranslator.PhaseTwoBenchTest com.raad.mangatranslator.perf.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/results"
+          adb logcat -d -s MPDevice:I MangaPopPerf:I | grep -E "MPDevice|stage=(request_prep|parse)"
           grep -E 'OK \([0-9]+ tests\)' "$RUNNER_TEMP/results"
