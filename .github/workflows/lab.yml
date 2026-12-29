@@ -7,6 +7,21 @@ permissions:
   contents: read
 jobs:
   lab:
+    # Runner signing keys are temporary. Offer a separate package identity so
+    # testing the scroll changes never requires uninstalling an older Lab APK.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suffix: lab
+            label: MangaPop Lab
+            artifact: isolated-infinix
+          - suffix: lab.scroll
+            label: MangaPop Scroll Lab
+            artifact: scroll-lab
+    env:
+      LAB_SUFFIX: ${{ matrix.suffix }}
+      LAB_LABEL: ${{ matrix.label }}
     runs-on: ubuntu-latest
     timeout-minutes: 18
     steps:
@@ -22,9 +37,9 @@ jobs:
           set -euo pipefail
           echo 'cb0da6751c2b753a16ac168bb354870ebb1e162e9083f116729cec9c781156b8  gradle/wrapper/gradle-wrapper.jar' | sha256sum -c -
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-34' 'build-tools;34.0.0'
-          sed -i 's/applicationIdSuffix = ".perf"/applicationIdSuffix = ".perf.lab"/' app/build.gradle.kts
-          sed -i 's/name="app_name">MangaPop/name="app_name">MangaPop Lab/' app/src/main/res/values/strings.xml
-          sed -i 's/android:label="@string\/app_name"/android:label="MangaPop Lab"/' app/src/main/AndroidManifest.xml
+          sed -i "s/applicationIdSuffix = \".perf\"/applicationIdSuffix = \".perf.$LAB_SUFFIX\"/" app/build.gradle.kts
+          sed -i "s/name=\"app_name\">MangaPop/name=\"app_name\">$LAB_LABEL/" app/src/main/res/values/strings.xml
+          sed -i -E "s#android:label=\"(MangaPop|@string/app_name)\"#android:label=\"$LAB_LABEL\"#" app/src/main/AndroidManifest.xml
           bash gradlew --no-daemon --console=plain -PdeviceBuild=true assembleRelease assembleReleaseAndroidTest
           tools="$ANDROID_HOME/build-tools/34.0.0"
           mkdir build-lab
@@ -32,13 +47,14 @@ jobs:
           cp app/build/outputs/apk/androidTest/release/*-androidTest.apk build-lab/runner.apk
           cd build-lab
           "$tools/aapt" dump badging lab.apk > ../app.txt
-          grep "package: name='com.raad.mangatranslator.perf.lab'" ../app.txt
+          grep -F "package: name='com.raad.mangatranslator.perf.$LAB_SUFFIX'" ../app.txt
+          grep -F "application-label:'$LAB_LABEL'" ../app.txt || grep -F "application: label='$LAB_LABEL'" ../app.txt
           if grep -q application-debuggable ../app.txt; then exit 1; fi
           for apk in lab.apk runner.apk; do "$tools/apksigner" verify "$apk"; done
           sha256sum *.apk | tee hashes.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: isolated-infinix
+          name: ${{ matrix.artifact }}
           path: build-lab/
           if-no-files-found: error
           retention-days: 7
