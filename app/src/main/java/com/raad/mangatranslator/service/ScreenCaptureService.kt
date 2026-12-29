@@ -364,6 +364,7 @@ class ScreenCaptureService : Service() {
     private lateinit var windowManager: WindowManager
 
     private var ghostOverlay: GhostTranslationOverlayView? = null
+    private var overflowDialog: android.app.AlertDialog? = null
     private var floatingPill: FloatingControlView? = null
     private var overlayWindowManager: WindowManager? = null
     private var isUsingAccessibilityOverlay: Boolean = false
@@ -718,7 +719,10 @@ class ScreenCaptureService : Service() {
                     triggerCapture("floating_pill_tap")
                 },
                 onLongPress = {
-                    if (coordinator.isActive.get()) {
+                    val overflow = ghostOverlay?.getOverflowTranslations().orEmpty()
+                    if (overflow.isNotEmpty() && coordinator.isActive.get()) {
+                        showOverflowTranslations(overflow)
+                    } else if (coordinator.isActive.get()) {
                         lastFrameSignature = null
                         frameReplayCache.clear()
                         ocrPages.clear()
@@ -734,6 +738,51 @@ class ScreenCaptureService : Service() {
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to add floatingPill to windowManager", e)
             }
+        }
+    }
+
+    private fun showOverflowTranslations(texts: List<String>) {
+        if (overflowDialog != null || texts.isEmpty()) return
+        val density = resources.displayMetrics.density
+        val text = android.widget.TextView(this).apply {
+            textSize = 18f
+            textDirection = View.TEXT_DIRECTION_RTL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            gravity = Gravity.RIGHT
+            setTextIsSelectable(true)
+            val pad = (20 * density).toInt()
+            setPadding(pad, pad, pad, pad)
+            setText(texts.joinToString("\n\n"))
+        }
+        val scroll = android.widget.ScrollView(this).apply { addView(text) }
+        val dialog = android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
+            .setTitle("الترجمة الكاملة")
+            .setView(scroll)
+            .setPositiveButton("إغلاق", null)
+            .setNegativeButton("إعادة الترجمة") { _, _ ->
+                lastFrameSignature = null
+                frameReplayCache.clear()
+                ocrPages.clear()
+            }
+            .create()
+        dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+        // Pause the pipeline before the reader becomes visible, so it never
+        // captures or translates its own Arabic text.
+        coordinator.setPowerState(false)
+        overflowDialog = dialog
+        dialog.setOnDismissListener {
+            if (overflowDialog === dialog) {
+                overflowDialog = null
+                if (!isCleaningUp.get()) coordinator.setPowerState(true)
+            }
+        }
+        try {
+            dialog.show()
+            dialog.window?.decorView?.layoutDirection = View.LAYOUT_DIRECTION_RTL
+        } catch (_: Exception) {
+            overflowDialog = null
+            coordinator.setPowerState(true)
+            Toast.makeText(this, "تعذّر فتح الترجمة الكاملة", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -1267,6 +1316,9 @@ class ScreenCaptureService : Service() {
         super.onDestroy()
         instance = null
 
+        val reader = overflowDialog
+        overflowDialog = null
+        reader?.dismiss()
         coordinator.setPowerState(false)
         serviceScope.cancel()
 

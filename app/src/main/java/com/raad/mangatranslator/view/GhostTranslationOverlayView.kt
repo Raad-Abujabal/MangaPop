@@ -46,7 +46,8 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
         val textLeft: Float,
         val textTop: Float,
         val isNovel: Boolean,
-        val drawBorder: Boolean = true
+        val drawBorder: Boolean = true,
+        val overflowText: String? = null
     )
 
     companion object {
@@ -163,7 +164,8 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
 
     private data class LayoutKey(
         val bubble: TranslatedBubble, val y: Int, val obstacle: Float?, val fontSp: Float,
-        val novel: Boolean, val density: Float, val screenWidth: Int, val fontScale: Float
+        val novel: Boolean, val density: Float, val screenWidth: Int, val fontScale: Float,
+        val mangaEnvelope: RectF? = null
     )
     // View-local, main thread only. No bitmaps or persistent capture data.
     private val layouts = object : LinkedHashMap<LayoutKey, RenderableBubble>(48, 0.75f, true) {
@@ -333,6 +335,35 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
      * inpainting when inside a uniform speech balloon (`isUniformBalloon`), plus diamond/oval
      * Arabic comic line shaping for a clean native scanlation appearance.
      */
+    // Only use a cavity whose sampled uniform background contains the source
+    // box. Cap expansion even if a detector supplies a very large cavity.
+    // A collision between candidate envelopes disables expansion for both.
+    private fun mangaEnvelopes(items: List<TranslatedBubble>, screenY: Int, w: Int, h: Int): List<RectF> {
+        fun clipped(r: RectF): RectF {
+            if (!r.intersect(0f, 0f, w.toFloat(), h.toFloat())) r.setEmpty()
+            return r
+        }
+        val source = items.map { b ->
+            RectF(b.bounds.left.toFloat(), (b.bounds.top - screenY).toFloat(),
+                b.bounds.right.toFloat(), (b.bounds.bottom - screenY).toFloat())
+        }
+        val expanded = items.mapIndexed { i, b ->
+            val r = source[i]
+            if (!b.isUniformBalloon || !b.hasValidCavity || r.isEmpty) return@mapIndexed RectF(r)
+            val c = RectF(b.cavityLeft.toFloat(), (b.cavityTop - screenY).toFloat(),
+                b.cavityRight.toFloat(), (b.cavityBottom - screenY).toFloat())
+            if (!c.contains(r)) return@mapIndexed RectF(r)
+            RectF(max(c.left, r.left - r.width() * 0.35f),
+                max(c.top, r.top - r.height() * 0.28f),
+                min(c.right, r.right + r.width() * 0.35f),
+                min(c.bottom, r.bottom + r.height() * 0.28f))
+        }
+        return expanded.mapIndexed { i, r ->
+            val collision = expanded.indices.any { j -> j != i && RectF.intersects(r, expanded[j]) }
+            clipped(RectF(if (collision) source[i] else r))
+        }
+    }
+
     fun rebuildLayouts() {
         renderableBubbles.clear()
         if (bubbles.isEmpty()) return
@@ -355,14 +386,20 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
             LineRect(it.bounds.left, it.bounds.top, it.bounds.right, it.bounds.bottom, "")
         }
 
+        val mangaLimits = if (isNovel) emptyList() else mangaEnvelopes(
+            orderedBubbles, viewScreenY, width.takeIf { it > 0 } ?: dm.widthPixels,
+            height.takeIf { it > 0 } ?: dm.heightPixels)
+
         for (i in orderedBubbles.indices) {
             val bubble = orderedBubbles[i]
             val origBounds = bubble.bounds
             val origW = origBounds.right - origBounds.left
             val origH = origBounds.bottom - origBounds.top
             if (origW <= 0 || origH <= 0) continue
+            val safe = if (isNovel) null else mangaLimits[i]
+            if (safe?.isEmpty == true) continue
 
-            val padV = if (isNovel) 3f * density else 3.5f * density
+            val padV = if (isNovel) 3f * density else min(3.5f * density, checkNotNull(safe).height() * 0.08f)
             // Find the nearest collision obstacle below this bubble within the same horizontal band
             val nextTopLimit = findNextVerticalObstacleLimit(
                 currentBounds = allBounds[i],
@@ -377,7 +414,7 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
             // only if the collision limit and all per-bubble inputs still match.
             val key = LayoutKey(bubble.copy(bounds = Rect(origBounds), originalText = ""),
                 viewScreenY, nextTopLimit, userFontSizeSp, isNovel,
-                density, dm.widthPixels, resources.configuration.fontScale)
+                density, dm.widthPixels, resources.configuration.fontScale, safe?.let { RectF(it) })
             val prior = layouts[key]
             if (prior != null) {
                 renderableBubbles.add(prior)
@@ -414,30 +451,22 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
             } else null
 
             // Padding calculation: clean inpainting padding covering original text without bleeding
-            val padH = if (isNovel) 5f * density else 5f * density
+            val padH = if (isNovel) 5f * density else min(5f * density, checkNotNull(safe).width() * 0.08f)
             // Use expanded balloon cavity when available in Manga mode so Arabic text can utilize
             // the full interior of the speech balloon while the mask stays strictly over the source text
             val relTop = origBounds.top - viewScreenY
             val relBottom = origBounds.bottom - viewScreenY
 
-            val maskLeft = origBounds.left.toFloat() - padH
-            val maskTop = relTop.toFloat() - padV
-            val maskRight = origBounds.right.toFloat() + padH
-            var maskBottom = relBottom.toFloat() + padV
+            val maskLeft = safe?.left ?: (origBounds.left.toFloat() - padH)
+            val maskTop = safe?.top ?: (relTop.toFloat() - padV)
+            val maskRight = safe?.right ?: (origBounds.right.toFloat() + padH)
+            var maskBottom = safe?.bottom ?: (relBottom.toFloat() + padV)
 
-            val layoutLeft = if (!isNovel && bubble.hasValidCavity) {
-                min(maskLeft, bubble.cavityLeft.toFloat())
-            } else {
-                maskLeft
-            }
-            val layoutRight = if (!isNovel && bubble.hasValidCavity) {
-                max(maskRight, bubble.cavityRight.toFloat())
-            } else {
-                maskRight
-            }
+            val layoutLeft = maskLeft
+            val layoutRight = maskRight
 
-            val availableWidth = max(16, (layoutRight - layoutLeft - padH * 2).toInt())
-            val availableHeight = max(12, (maskBottom - maskTop - padV * 2).toInt())
+            val availableWidth = max(if (isNovel) 16 else 1, (layoutRight - layoutLeft - padH * 2).toInt())
+            val availableHeight = max(if (isNovel) 12 else 1, (maskBottom - maskTop - padV * 2).toInt())
 
             // Shape Arabic comic text into a balanced diamond/oval silhouette for tall/round Manga balloons
             val aspectRatio = availableHeight.toFloat() / max(1, availableWidth).toFloat()
@@ -466,9 +495,8 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
             val maxSafeBottom = if (isNovel) {
                 nextTopLimit ?: (maskBottom + spToPx(36f))
             } else {
-                val cavityBottomRel = if (bubble.hasValidCavity) (bubble.cavityBottom - viewScreenY).toFloat() else maskBottom
-                val mangaMaxExpand = max(cavityBottomRel, maskBottom + max(padV * 2, availableHeight * 0.22f))
-                if (nextTopLimit != null) min(mangaMaxExpand, nextTopLimit) else mangaMaxExpand
+                // Never enlarge a manga overlay to accommodate a long translation.
+                maskBottom
             }
             val maxAllowedHeight = max(availableHeight, (maxSafeBottom - maskTop - padV * 2).toInt())
 
@@ -499,7 +527,14 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
 
             // Only apply maxLines + ellipsis if text still exceeds maxAllowedHeight even at minimum readable font size
             var finalMaxLines = Int.MAX_VALUE
-            if (staticLayout.height > maxAllowedHeight) {
+            var overflowText: String? = null
+            if (!isNovel && staticLayout.height > maxAllowedHeight) {
+                overflowText = bubble.translatedText
+                // Keep the complete text for the separate reader, and signal
+                // overflow without covering the art or shrinking below 9sp.
+                finalMaxLines = 1
+                staticLayout = buildStaticLayout("…", bubbleTextPaint, availableWidth, false, finalMaxLines, alignment)
+            } else if (staticLayout.height > maxAllowedHeight) {
                 finalMaxLines = max(1, (maxAllowedHeight / (bubbleTextPaint.textSize * lineSpacingMul)).toInt())
                 staticLayout = buildStaticLayout(
                     text = formattedText,
@@ -513,10 +548,10 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
 
             // Adjust mask bounds: cover both original text AND the newly rendered Arabic layout
             val requiredHeight = staticLayout.height + padV * 2
-            if (requiredHeight > (maskBottom - maskTop)) {
+            if (isNovel && requiredHeight > (maskBottom - maskTop)) {
                 val expandedBottom = maskTop + requiredHeight
                 maskBottom = min(expandedBottom, maxSafeBottom)
-            } else if (nextTopLimit != null && maskBottom > nextTopLimit && nextTopLimit > relBottom.toFloat()) {
+            } else if (isNovel && nextTopLimit != null && maskBottom > nextTopLimit && nextTopLimit > relBottom.toFloat()) {
                 maskBottom = nextTopLimit
             }
 
@@ -526,8 +561,8 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
                 maxLineWidth = max(maxLineWidth, staticLayout.getLineWidth(lineIdx))
             }
             val centerX = (layoutLeft + layoutRight) / 2f
-            val finalLeft = if (!isNovel) min(maskLeft, centerX - maxLineWidth / 2f - padH) else maskLeft
-            val finalRight = if (!isNovel) max(maskRight, centerX + maxLineWidth / 2f + padH) else maskRight
+            val finalLeft = maskLeft
+            val finalRight = maskRight
 
             val finalMaskRectF = RectF(finalLeft, maskTop, finalRight, maskBottom)
 
@@ -565,7 +600,7 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
             val strokeLayout = if (!isNovel && strokePaint != null) {
                 strokePaint.textSize = bubbleTextPaint.textSize
                 strokePaint.color = strokeColor
-                buildStaticLayout(formattedText, strokePaint, availableWidth, false, finalMaxLines, alignment)
+                buildStaticLayout(if (overflowText != null) "…" else formattedText, strokePaint, availableWidth, false, finalMaxLines, alignment)
             } else null
 
             val textLeft = if (isNovel) {
@@ -593,7 +628,8 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
                     textLeft = textLeft,
                     textTop = textTop,
                     isNovel = isNovel,
-                    drawBorder = drawBorder
+                    drawBorder = drawBorder,
+                    overflowText = overflowText
                 ).also { layouts[key] = it }
             )
         }
@@ -679,4 +715,7 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
 
     // Accessor for unit testing
     fun getRenderableBubbles(): List<RenderableBubble> = renderableBubbles
+
+    /** Only the currently rendered page; no history or persistent text. */
+    fun getOverflowTranslations(): List<String> = renderableBubbles.mapNotNull { it.overflowText }
 }

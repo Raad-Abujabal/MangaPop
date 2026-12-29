@@ -239,4 +239,68 @@ class DeviceSafetyTest {
             first.recycle(); moved.recycle(); changed.recycle()
         }
     }
+
+    @Test fun mangaOverlayBoundsAndOverflowStayInsideSourceRegion() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val image = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        val longArabic = "انتظرني عند البوابة حتى أعود إليك ومعي كل ما نحتاج إليه. ".repeat(12).trim()
+        val tiny = com.raad.mangatranslator.model.TranslatedBubble(
+            android.graphics.Rect(70, 90, 164, 138), "small", longArabic,
+            cavityLeft = 2, cavityTop = 2, cavityRight = 900, cavityBottom = 900,
+            isUniformBalloon = false)
+        val adjacent = com.raad.mangatranslator.model.TranslatedBubble(
+            android.graphics.Rect(175, 90, 400, 170), "neighbor", "انتظرني")
+        val edge = com.raad.mangatranslator.model.TranslatedBubble(
+            android.graphics.Rect(1020, 600, 1100, 685), "edge", "نعم")
+        try {
+            inst.runOnMainSync {
+                val view = com.raad.mangatranslator.view.GhostTranslationOverlayView(inst.targetContext)
+                view.layout(0, 0, 1080, 1920)
+                view.setReadingMode("manga")
+                view.updateBubbles(listOf(tiny, adjacent, edge))
+                val rendered = view.getRenderableBubbles()
+                assertEquals(3, rendered.size)
+                val overflow = rendered.single { it.overflowText == longArabic }
+                assertEquals(android.graphics.RectF(tiny.bounds), overflow.maskRectF)
+                assertEquals(listOf(longArabic), view.getOverflowTranslations())
+                for (item in rendered) {
+                    assertTrue(item.maskRectF.left >= 0f && item.maskRectF.top >= 0f)
+                    assertTrue(item.maskRectF.right <= 1080f && item.maskRectF.bottom <= 1920f)
+                }
+                for (i in rendered.indices) for (j in i+1 until rendered.size) {
+                    assertFalse(android.graphics.RectF.intersects(rendered[i].maskRectF, rendered[j].maskRectF))
+                }
+                image.eraseColor(Color.TRANSPARENT)
+                view.draw(Canvas(image))
+                assertEquals(Color.TRANSPARENT, image.getPixel(500, 250))
+                view.clearImmediately()
+                assertTrue(view.getOverflowTranslations().isEmpty())
+            }
+        } finally { image.recycle() }
+    }
+
+    @Test fun mangaVerifiedCavityIsBoundedAndDoesNotExpandIntoNeighbor() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val a = com.raad.mangatranslator.model.TranslatedBubble(
+            android.graphics.Rect(100, 100, 240, 200), "a", "أين أنت؟",
+            cavityLeft = 20, cavityTop = 10, cavityRight = 600, cavityBottom = 500,
+            isUniformBalloon = true)
+        val neighbor = com.raad.mangatranslator.model.TranslatedBubble(
+            android.graphics.Rect(250, 120, 440, 210), "b", "أنا هنا")
+        inst.runOnMainSync {
+            val view = com.raad.mangatranslator.view.GhostTranslationOverlayView(inst.targetContext)
+            view.layout(0, 0, 1080, 1920)
+            view.setReadingMode("manga")
+            view.updateBubbles(listOf(a))
+            val single = view.getRenderableBubbles().single().maskRectF
+            assertTrue(single.left >= 51f && single.right <= 289f && single.top >= 72f && single.bottom <= 228f)
+            view.updateBubbles(listOf(a, neighbor))
+            val pair = view.getRenderableBubbles().map { it.maskRectF }
+            assertTrue(pair.contains(android.graphics.RectF(a.bounds)))
+            assertTrue(pair.contains(android.graphics.RectF(neighbor.bounds)))
+            assertFalse(android.graphics.RectF.intersects(pair[0], pair[1]))
+            view.updateBubbles(listOf(a))
+            assertEquals(single, view.getRenderableBubbles().single().maskRectF)
+        }
+    }
 }
