@@ -328,7 +328,7 @@ class ScreenCaptureService : Service() {
         ghostOverlay?.updateMeasured(bubbles) { count ->
             if (trace.generation == currentGeneration.get()) trace.draw(complete, count)
         }
-        trace.record("layout", start, "count=${bubbles.size}")
+        trace.record("layout", start, "count=${bubbles.size} overflow=${ghostOverlay?.overflowCount() ?: 0}")
     }
 
     private val coordinator: TranslationPipelineCoordinator by lazy {
@@ -1085,10 +1085,10 @@ class ScreenCaptureService : Service() {
         recoverEmptyVision: Boolean = false
     ): PipelineResult {
         val ocrStartedAt = System.nanoTime()
-        val ocrKey = listOf(signature.width, signature.height, topCropPx, selectedLanguage, readingMode, recoverEmptyVision && selectedLanguage == "en", signature.exactDigest).joinToString("|")
-        val cachedOcr = ocrPages[ocrKey] ?: if (recoverEmptyVision && selectedLanguage == "en") {
-            ocrPages[listOf(signature.width, signature.height, topCropPx, selectedLanguage, readingMode, false, signature.exactDigest).joinToString("|")]
-        } else null
+        // Never shadow native recovery with a cached half-size manga scan.
+        val ocrKey = listOf(signature.width, signature.height, topCropPx, selectedLanguage,
+            readingMode, recoverEmptyVision, signature.exactDigest).joinToString("|")
+        val cachedOcr = ocrPages[ocrKey]
         val ocrResult = if (cachedOcr != null) {
             activeTrace?.record("ocr_cache", ocrStartedAt)
             cachedOcr

@@ -470,7 +470,7 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
 
             // Shape Arabic comic text into a balanced diamond/oval silhouette for tall/round Manga balloons
             val aspectRatio = availableHeight.toFloat() / max(1, availableWidth).toFloat()
-            val formattedText = if (!isNovel && aspectRatio >= 0.55f && bubble.translatedText.length >= 18) {
+            var formattedText = if (!isNovel && aspectRatio >= 0.55f && bubble.translatedText.length >= 18) {
                 shapeArabicComicLines(bubble.translatedText)
             } else {
                 bubble.translatedText
@@ -525,15 +525,32 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
                 )
             }
 
-            // Only apply maxLines + ellipsis if text still exceeds maxAllowedHeight even at minimum readable font size
+            // Decorative line breaks must never cost a complete translation.
+            if (!isNovel && staticLayout.height > maxAllowedHeight) {
+                val natural = bubble.translatedText.replace('\n', ' ').replace('\r', ' ')
+                if (natural != formattedText) {
+                    formattedText = natural
+                    staticLayout = buildStaticLayout(natural, bubbleTextPaint, availableWidth, false,
+                        Int.MAX_VALUE, alignment)
+                }
+            }
+
             var finalMaxLines = Int.MAX_VALUE
             var overflowText: String? = null
             if (!isNovel && staticLayout.height > maxAllowedHeight) {
                 overflowText = bubble.translatedText
-                // Keep the complete text for the separate reader, and signal
-                // overflow without covering the art or shrinking below 9sp.
-                finalMaxLines = 1
-                staticLayout = buildStaticLayout("…", bubbleTextPaint, availableWidth, false, finalMaxLines, alignment)
+                // Keep as many *whole* Arabic lines as fit. Android handles RTL,
+                // combining marks and truncation. The reader retains the original.
+                var lines = 0
+                while (lines < staticLayout.lineCount &&
+                    staticLayout.getLineBottom(lines) <= maxAllowedHeight) lines++
+                if (lines == 0 && staticLayout.getLineBottom(0) > maskBottom - maskTop) {
+                    // Even one line would be vertically clipped at the 9sp floor.
+                    formattedText = "…"
+                }
+                finalMaxLines = max(1, lines)
+                staticLayout = buildStaticLayout(formattedText, bubbleTextPaint, availableWidth, false,
+                    finalMaxLines, alignment)
             } else if (staticLayout.height > maxAllowedHeight) {
                 finalMaxLines = max(1, (maxAllowedHeight / (bubbleTextPaint.textSize * lineSpacingMul)).toInt())
                 staticLayout = buildStaticLayout(
@@ -582,12 +599,20 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
             // Seamless Hikari-style inpainting: suppress artificial border when inside a uniform speech balloon!
             val drawBorder = !isNovel && !bubble.isUniformBalloon
             val borderColor = if (isDark) Color.parseColor("#424756") else Color.parseColor("#D4D8E0")
-            val cornerRadius = if (isNovel) {
+            val preferredRadius = if (isNovel) {
                 3f * density
             } else if (bubble.isUniformBalloon) {
                 (min(finalMaskRectF.width(), finalMaskRectF.height()) * 0.42f).coerceIn(10f, 36f)
             } else {
                 (min(finalMaskRectF.width(), finalMaskRectF.height()) * 0.25f).coerceIn(8f, 20f)
+            }
+
+            // Round only the verified spare area. With a tight OCR box the old
+            // rounded corners left the first and last glyphs of the source visible.
+            val cornerRadius = if (isNovel) preferredRadius else {
+                val insetX = min(origBounds.left - maskLeft, maskRight - origBounds.right)
+                val insetY = min(relTop - maskTop, maskBottom - relBottom)
+                min(preferredRadius, max(insetX, insetY).coerceAtLeast(0f))
             }
 
             val textColor = if (isNovel && contrast > 0.28f) {
@@ -600,7 +625,7 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
             val strokeLayout = if (!isNovel && strokePaint != null) {
                 strokePaint.textSize = bubbleTextPaint.textSize
                 strokePaint.color = strokeColor
-                buildStaticLayout(if (overflowText != null) "…" else formattedText, strokePaint, availableWidth, false, finalMaxLines, alignment)
+                buildStaticLayout(formattedText, strokePaint, availableWidth, false, finalMaxLines, alignment)
             } else null
 
             val textLeft = if (isNovel) {
@@ -609,7 +634,7 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
                 finalMaskRectF.left + (finalMaskRectF.width() - staticLayout.width) / 2f
             }
             val innerH = finalMaskRectF.height() - padV * 2
-            val textTop = if ((!isNovel || isButtonOrShort) && staticLayout.height < innerH) {
+            val textTop = if (!isNovel || (isButtonOrShort && staticLayout.height < innerH)) {
                 finalMaskRectF.top + padV + (innerH - staticLayout.height) / 2f
             } else {
                 finalMaskRectF.top + padV
@@ -651,15 +676,15 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
             bgPaint.color = item.bgColor
             canvas.drawRoundRect(item.maskRectF, item.cornerRadius, item.cornerRadius, bgPaint)
 
+            // The outline is centered on the edge, so clip it as well as the text.
+            canvas.save()
+            canvas.clipRect(item.maskRectF)
             // 2. Draw border only for non-uniform Manga boxes (suppress for uniform balloons for seamless inpainting)
             if (!item.isNovel && item.drawBorder) {
                 borderPaint.color = item.borderColor
                 canvas.drawRoundRect(item.maskRectF, item.cornerRadius, item.cornerRadius, borderPaint)
             }
 
-            // 3. Clip canvas to maskRectF so text NEVER overflows or bleeds into neighboring paragraphs!
-            canvas.save()
-            canvas.clipRect(item.maskRectF)
             canvas.translate(item.textLeft, item.textTop)
 
             // Draw outline stroke in Manga mode
@@ -717,5 +742,7 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
     fun getRenderableBubbles(): List<RenderableBubble> = renderableBubbles
 
     /** Only the currently rendered page; no history or persistent text. */
+    fun overflowCount(): Int = renderableBubbles.count { it.overflowText != null }
+
     fun getOverflowTranslations(): List<String> = renderableBubbles.mapNotNull { it.overflowText }
 }

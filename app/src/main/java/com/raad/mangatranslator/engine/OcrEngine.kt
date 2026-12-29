@@ -414,8 +414,13 @@ class OcrEngine(
         }
         return try {
             withContext(Dispatchers.Default) {
-                val initial = recognizeOwned(bitmap, language, topOffsetPx, readingMode, lease)
+                // Only the recovery route has already lost a Vision page. Keep small
+                // type at capture resolution here, without an extra recognizer pass.
                 val rescue = recoverEmptyVision && language == "en"
+                val nativeRecovery = recoverEmptyVision && readingMode == "manga" &&
+                    (language == "en" || language == "auto")
+                val initial = recognizeOwned(bitmap, language, topOffsetPx, readingMode, lease,
+                    nativeSize = nativeRecovery)
                 if (initial !== OcrResult.Empty || (language != "auto" && !rescue)) return@withContext initial
                 // Auto historically used Latin only. Only retry an empty result. Never
                 // override the reader's language or run several native tasks at once.
@@ -537,7 +542,7 @@ class OcrEngine(
                     trace?.record("ocr_crop", cropStart, "width=${crop.width} height=${crop.height}")
                 }
             }
-            trace?.record("ocr_prepare", begin)
+            trace?.record("ocr_prepare", begin, "native=${if (scale == 1f) 1 else 0}")
             val ocrStart = System.nanoTime()
             val key = cropKey
             val reused = key?.let { synchronized(nativeLock) {

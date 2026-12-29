@@ -79,6 +79,38 @@ class DeviceSafetyTest {
         } finally { bitmap.recycle() }
     }
 
+    @Test fun denseLatinRecoveryReadsSmallTypeAtCaptureResolution() = runBlocking<Unit> {
+        val image = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        image.eraseColor(Color.WHITE)
+        val canvas = Canvas(image)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
+        val lines = listOf("Wait by the river", "Look at the sky", "Follow the path",
+            "Where is the map", "We have no time", "Meet me at dawn",
+            "I know the way", "Cross the bridge", "Open the gates",
+            "Keep your promise", "Take my hand", "Come back soon")
+        lines.forEachIndexed { i, line ->
+            paint.textSize = 16f + (i % 4) * 2
+            canvas.drawText(line, 100f + 510 * (i % 2), 180f + 295 * (i / 2), paint)
+        }
+        fun clean(s: String) = s.lowercase().filter { it.isLetter() }
+        fun exact(result: OcrResult): Int {
+            val found = (result as? OcrResult.Success)?.candidates.orEmpty().map { clean(it.text) }
+            return lines.count { line -> found.any { clean(line) in it } }
+        }
+        val engine = OcrEngine()
+        try {
+            val normal = engine.recognizeText(image, "en", 37, "manga")
+            val recovery = engine.recognizeText(image, "en", 37, "manga", recoverEmptyVision = true)
+            val half = exact(normal)
+            val native = exact(recovery)
+            android.util.Log.i("MPDevice", "denseRecovery phrases=${lines.size} half=$half native=$native")
+            assertTrue("native=$native half=$half", native >= 10 && native >= half)
+            val items = (recovery as OcrResult.Success).candidates
+            assertTrue(items.all { it.bounds.top >= 37 && it.bounds.bottom <= image.height + 37 })
+            assertTrue(items.any { it.bounds.centerY() in 193..222 && it.bounds.centerX() < 500 })
+        } finally { engine.close(); image.recycle() }
+    }
+
     @Test fun failedVisionCanRecoverJapaneseWhenEnglishIsEmpty() = runBlocking<Unit> {
         val b = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
         b.eraseColor(Color.WHITE)
@@ -275,6 +307,41 @@ class DeviceSafetyTest {
                 assertEquals(Color.TRANSPARENT, image.getPixel(500, 250))
                 view.clearImmediately()
                 assertTrue(view.getOverflowTranslations().isEmpty())
+            }
+        } finally { image.recycle() }
+    }
+
+    @Test fun mangaOverflowShowsArabicAndCoversSourceCornersWithoutSpill() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val image = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        val arabic = "انتظرني عند البوابة حتى أعود إليك ومعي كل ما نحتاج إليه. ".repeat(15).trim()
+        val box = android.graphics.Rect(80, 90, 406, 218)
+        val bubble = com.raad.mangatranslator.model.TranslatedBubble(box, "test", arabic)
+        try {
+            inst.runOnMainSync {
+                val view = com.raad.mangatranslator.view.GhostTranslationOverlayView(inst.targetContext)
+                view.layout(0, 0, 1080, 1920)
+                view.setReadingMode("manga")
+                view.updateBubbles(listOf(bubble))
+                val item = view.getRenderableBubbles().single()
+                val layout = item.staticLayout
+                val last = layout.lineCount - 1
+                assertEquals(-1, layout.getParagraphDirection(0))
+                assertTrue(layout.getEllipsisCount(last) > 0)
+                val end = layout.getLineStart(last) + layout.getEllipsisStart(last)
+                assertTrue(end >= 4 && layout.text.toString().startsWith("انتظ"))
+                assertTrue(item.textTop >= box.top && item.textTop + layout.height <= box.bottom)
+                assertEquals(layout.text.toString(), item.strokeLayout!!.text.toString())
+                assertEquals(listOf(arabic), view.getOverflowTranslations())
+                assertEquals(1, view.overflowCount())
+                image.eraseColor(Color.TRANSPARENT)
+                view.draw(Canvas(image))
+                for (x in listOf(box.left, box.right - 1)) for (y in listOf(box.top, box.bottom - 1)) {
+                    assertEquals(255, Color.alpha(image.getPixel(x, y)))
+                }
+                assertEquals(0, Color.alpha(image.getPixel(box.left - 1, box.centerY())))
+                assertEquals(0, Color.alpha(image.getPixel(box.centerX(), box.bottom)))
+                android.util.Log.i("MPDevice", "overflow rtlLines=${layout.lineCount} beforeEllipsis=$end corners=4")
             }
         } finally { image.recycle() }
     }
