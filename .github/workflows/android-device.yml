@@ -77,8 +77,39 @@ jobs:
           path: ${{ runner.temp }}/MangaPop-2.2.0-source.zip
           if-no-files-found: error
           retention-days: 7
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # 2.1.0 production sources plus the identical benchmark suite.
+          ref: 45e4a1c78f82e24e20715b0d45e241c348a93acd
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Verify Gradle wrapper
+        run: echo 'cb0da6751c2b753a16ac168bb354870ebb1e162e9083f116729cec9c781156b8  gradle/wrapper/gradle-wrapper.jar' | sha256sum --check -
+      - name: Install SDK components
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-34' 'build-tools;34.0.0'
+      - name: Build the reference with a separate emulator package
+        run: |
+          sed -i 's/applicationIdSuffix = ".perf"/applicationIdSuffix = ".perf.lab"/' app/build.gradle.kts
+          bash gradlew --no-daemon --console=plain -PdeviceBuild=true assembleRelease assembleReleaseAndroidTest
+          mkdir reference
+          cp app/build/outputs/apk/release/app-release.apk reference/baseline.apk
+          cp app/build/outputs/apk/androidTest/release/*-androidTest.apk reference/runner.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reference-build
+          path: reference
+          retention-days: 1
+          if-no-files-found: error
   android14:
-    needs: android
+    needs: [android, baseline]
     runs-on: ubuntu-latest
     timeout-minutes: 18
     steps:
@@ -90,6 +121,15 @@ jobs:
         with:
           name: device-tests
           path: suite
+      - uses: actions/checkout@v4
+        with:
+          path: scripts
+          persist-credentials: false
+          sparse-checkout: benchmark
+      - uses: actions/download-artifact@v4
+        with:
+          name: reference-build
+          path: reference
       - name: Exercise the release on a disposable API 34 emulator
         shell: bash
         run: |
@@ -127,3 +167,6 @@ jobs:
           adb shell am instrument -w -e cloud yes com.raad.mangatranslator.perf.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/results"
           adb logcat -d -s MPDevice:I MangaPopPerf:I | grep -E "MPDevice|stage=(request_prep|parse)"
           grep -E 'OK \([0-9]+ tests\)' "$RUNNER_TEMP/results"
+          adb -e install -t reference/baseline.apk
+          adb -e install -t reference/runner.apk
+          python3 scripts/benchmark/paired.py
