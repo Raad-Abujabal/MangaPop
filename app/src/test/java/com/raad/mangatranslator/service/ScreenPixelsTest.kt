@@ -39,4 +39,27 @@ class ScreenPixelsTest {
         assertEquals(112L, m.settle(2600))
         assertEquals(190L, m.settle(2800))
     }
+
+    @Test fun pairedScrollCanReplayBeforeProviderAdmission() {
+        val motion = MotionWindow()
+        val first = motion.plan(1100, 1140)
+        assertEquals(112L, first.captureInMs)
+        val pair = motion.plan(1206, 1246)
+        assertTrue(pair.captureInMs < pair.workAtMs - 1246)
+        assertEquals(1206L + 106 + 55, pair.workAtMs)
+        val continuous = motion.plan(1312, 1352)
+        assertEquals(continuous.captureInMs, continuous.workAtMs - 1352)
+        val reset = motion.plan(2400, 2400)
+        assertEquals(112L, reset.captureInMs)
+    }
+
+    @Test fun denseScrollNeverStartsSpeculativeWork() {
+        val motion = MotionWindow()
+        repeat(20) {
+            val time = 3500L + it * 40L
+            val plan = motion.plan(time, time + 40)
+            assertTrue(plan.captureInMs > 40)
+            assertEquals(plan.captureInMs, plan.workAtMs - time - 40)
+        }
+    }
 }

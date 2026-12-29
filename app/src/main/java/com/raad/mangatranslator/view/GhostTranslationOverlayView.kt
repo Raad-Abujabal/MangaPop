@@ -161,6 +161,23 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
         }
     }
 
+    private data class LayoutKey(
+        val bubble: TranslatedBubble, val y: Int, val obstacle: Float?, val fontSp: Float,
+        val novel: Boolean, val density: Float, val screenWidth: Int, val fontScale: Float
+    )
+    // View-local, main thread only. No bitmaps or persistent capture data.
+    private val layouts = object : LinkedHashMap<LayoutKey, RenderableBubble>(48, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<LayoutKey, RenderableBubble>) =
+            size > 48
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        layouts.clear()
+        rebuildLayouts()
+        invalidate()
+    }
+
     private val bubbles = mutableListOf<TranslatedBubble>()
     private val renderableBubbles = mutableListOf<RenderableBubble>()
     private var currentAlpha = 1f
@@ -344,6 +361,27 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
             val origH = origBounds.bottom - origBounds.top
             if (origW <= 0 || origH <= 0) continue
 
+            val padV = if (isNovel) 3f * density else 3.5f * density
+            // Find the nearest collision obstacle below this bubble within the same horizontal band
+            val nextTopLimit = findNextVerticalObstacleLimit(
+                currentBounds = allBounds[i],
+                allBounds = allBounds,
+                currentIndex = i,
+                viewScreenY = viewScreenY,
+                padV = padV,
+                minClearancePx = 2f * density
+            )
+
+            // Geometry can change when a lower bubble arrives. Reuse the layout
+            // only if the collision limit and all per-bubble inputs still match.
+            val key = LayoutKey(bubble.copy(bounds = Rect(origBounds), originalText = ""),
+                viewScreenY, nextTopLimit, userFontSizeSp, isNovel,
+                density, dm.widthPixels, resources.configuration.fontScale)
+            val prior = layouts[key]
+            if (prior != null) {
+                renderableBubbles.add(prior)
+                continue
+            }
             val isHeadline = isNovel && (bubble.originalLineHeight >= spToPx(22f) || (origH >= spToPx(28f) && bubble.lineCount <= 1))
             val isButtonOrShort = isNovel && (origW < dm.widthPixels * 0.45f && bubble.lineCount <= 1)
             val alignment = if (isNovel) {
@@ -376,8 +414,6 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
 
             // Padding calculation: clean inpainting padding covering original text without bleeding
             val padH = if (isNovel) 5f * density else 5f * density
-            val padV = if (isNovel) 3f * density else 3.5f * density
-
             // Use expanded balloon cavity when available in Manga mode so Arabic text can utilize
             // the full interior of the speech balloon while the mask stays strictly over the source text
             val relTop = origBounds.top - viewScreenY
@@ -401,16 +437,6 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
 
             val availableWidth = max(16, (layoutRight - layoutLeft - padH * 2).toInt())
             val availableHeight = max(12, (maskBottom - maskTop - padV * 2).toInt())
-
-            // Find the nearest collision obstacle below this bubble within the same horizontal band
-            val nextTopLimit = findNextVerticalObstacleLimit(
-                currentBounds = allBounds[i],
-                allBounds = allBounds,
-                currentIndex = i,
-                viewScreenY = viewScreenY,
-                padV = padV,
-                minClearancePx = 2f * density
-            )
 
             // Shape Arabic comic text into a balanced diamond/oval silhouette for tall/round Manga balloons
             val aspectRatio = availableHeight.toFloat() / max(1, availableWidth).toFloat()
@@ -567,7 +593,7 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
                     textTop = textTop,
                     isNovel = isNovel,
                     drawBorder = drawBorder
-                )
+                ).also { layouts[key] = it }
             )
         }
     }
@@ -642,6 +668,7 @@ class GhostTranslationOverlayView @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         afterDraw = null
+        layouts.clear()
         super.onDetachedFromWindow()
         fadeAnimator?.cancel()
         fadeAnimator = null

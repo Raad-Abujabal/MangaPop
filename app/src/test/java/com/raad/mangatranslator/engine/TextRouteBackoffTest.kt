@@ -18,4 +18,18 @@ class TextRouteBackoffTest {
         backoff.recordSuccess()
         assertTrue(backoff.isAllowed(101L))
     }
+
+    @Test fun densePagesAndSlowLinksKeepTheirBudget() {
+        val route = TextRouteBackoff()
+        assertEquals(5000L, route.requestBudgetMs(10, 100))
+        assertEquals(5000L, route.requestBudgetMs(1, 900))
+        val short = route.requestBudgetMs(2, 30)
+        assertTrue(short in 2500L..3000L)
+        route.observedNetwork(1900L)
+        assertEquals(5000L, route.requestBudgetMs(2, 30))
+        route.recordSuccess()
+        assertEquals(5000L, route.requestBudgetMs(2, 30))
+        route.observedNetwork(610L)
+        assertEquals(short, route.requestBudgetMs(2, 30))
+    }
 }

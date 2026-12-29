@@ -6,6 +6,7 @@ on:
     paths-ignore:
       - '.github/workflows/publish-*.yml'
       - 'tools/windows-update/**'
+      - '.github/workflows/lab.yml'
       - '**/*.md'
   workflow_dispatch:
 permissions:
@@ -69,11 +70,11 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Keep the exact source tree with the tested binary
-        run: git archive --format=zip --prefix=MangaPop-2.1.0/ -o "$RUNNER_TEMP/MangaPop-2.1.0-source.zip" HEAD
+        run: git archive --format=zip --prefix=MangaPop-2.2.0/ -o "$RUNNER_TEMP/MangaPop-2.2.0-source.zip" HEAD
       - uses: actions/upload-artifact@v4
         with:
           name: mangapop-source
-          path: ${{ runner.temp }}/MangaPop-2.1.0-source.zip
+          path: ${{ runner.temp }}/MangaPop-2.2.0-source.zip
           if-no-files-found: error
           retention-days: 7
   android14:
@@ -123,6 +124,6 @@ jobs:
           adb shell wm dismiss-keyguard
           adb install -t product/app-release.apk
           adb install -t suite/app-release-androidTest.apk
-          adb shell am instrument -w -e class com.raad.mangatranslator.PhaseTwoBenchTest com.raad.mangatranslator.perf.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/results"
+          adb shell am instrument -w -e cloud yes com.raad.mangatranslator.perf.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/results"
           adb logcat -d -s MPDevice:I MangaPopPerf:I | grep -E "MPDevice|stage=(request_prep|parse)"
           grep -E 'OK \([0-9]+ tests\)' "$RUNNER_TEMP/results"

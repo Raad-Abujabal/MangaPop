@@ -44,4 +44,32 @@ class GeminiTextPipelineTest {
             assertEquals(0, engine.getCacheSize())
         }
     }
+
+    @Test fun delayedProviderCancelsWithoutWritingLateResults() = runBlocking {
+        MockWebServer().use { server ->
+            val slow = MockResponse().setBody(reply(listOf("متأخر")))
+                .setHeadersDelay(4, java.util.concurrent.TimeUnit.SECONDS)
+            server.enqueue(slow)
+            val engine = TranslationEngine(geminiBaseUrl = server.url("/").toString())
+            val start = System.nanoTime()
+            val result = kotlinx.coroutines.withTimeoutOrNull(TextRouteBackoff().requestBudgetMs(1, 4)) {
+                engine.translateNovelWithGemini(listOf("late"), "en", "fixture")
+            }
+            val ms = (System.nanoTime() - start) / 1_000_000
+            println("Stalled text cancelled after $ms ms")
+            assertNull(result)
+            assertTrue(ms in 2400L..4800L)
+            assertEquals(1, server.requestCount)
+            assertEquals(0, engine.getCacheSize())
+        }
+    }
+
+    @Test fun quotaFailureDoesNotAmplifyProviderWork() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(429).addHeader("Retry-After", "10"))
+            val engine = TranslationEngine(geminiBaseUrl = server.url("/").toString())
+            repeat(3) { assertNull(engine.translateNovelWithGemini(listOf("late"), "en", "fixture")) }
+            assertEquals(1, server.requestCount)
+        }
+    }
 }

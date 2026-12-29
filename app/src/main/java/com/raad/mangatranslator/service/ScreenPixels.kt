@@ -42,8 +42,23 @@ internal class ScreenPixels {
 }
 
 internal class MotionWindow {
+    // A second notification can follow a discrete page jump. A cache hit can
+    // be drawn before the normal network gate, but never during a dense gesture.
+    private var samples = 0
     private var last = -1L
     private var interval = 0L
+    fun plan(eventMs: Long, deliveredMs: Long): ScrollPlan {
+        val quiet = settle(eventMs)
+        // Accessibility events may already have spent part of the window in Android.
+        val age = (deliveredMs - eventMs).coerceIn(0L, 40L)
+        val wait = if (samples == 1) quiet else (quiet - age).coerceAtLeast(40L)
+        val replayWait = when {
+            samples == 2 && interval in 75L..135L -> (64L - age).coerceAtLeast(24L)
+            else -> wait
+        }
+        return ScrollPlan(replayWait, deliveredMs + wait)
+    }
+
     fun settle(now: Long): Long {
         val gap = now - last
         interval = when {
@@ -51,8 +66,11 @@ internal class MotionWindow {
             interval == 0L -> gap
             else -> (interval * 2 + gap) / 3
         }
+        samples = if (interval == 0L) 1 else (samples + 1).coerceAtMost(3)
         last = now
         // Sparse accessibility events need a wider window to avoid translating mid-gesture.
         return if (interval == 0L) 112L else (interval + 55).coerceIn(90L, 190L)
     }
 }
+
+internal data class ScrollPlan(val captureInMs: Long, val workAtMs: Long)

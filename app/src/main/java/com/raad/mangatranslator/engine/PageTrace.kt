@@ -22,6 +22,7 @@ class PageTrace(val generation: Long, val eventNanos: Long = System.nanoTime()) 
     val id = nextId.incrementAndGet()
     private var drawn = false
     private val calls = AtomicInteger()
+    internal val requestCount get() = calls.get()
     private val prefix = "gen=$generation"
     fun record(stage: String, start: Long, fields: String = "") {
         val now = System.nanoTime()
@@ -49,6 +50,7 @@ internal class HttpTrace(
     private var dns = 0L
     private var connect = 0L
     private var sent = start
+    private var upload = 0L
     private var requestBytes = 0L
     private var responseBytes = 0L
     private var status = 0
@@ -66,9 +68,11 @@ internal class HttpTrace(
         sent = System.nanoTime()
         if (request.body == null) requestBytes = request.url.toString().length.toLong()
     }
+    override fun requestBodyStart(call: Call) { upload = System.nanoTime() }
     override fun requestBodyEnd(call: Call, byteCount: Long) {
         requestBytes = byteCount
         sent = System.nanoTime()
+        if (upload != 0L) trace.record("upload", upload, "$fields bytes=$byteCount")
     }
     override fun responseHeadersEnd(call: Call, response: Response) {
         status = response.code

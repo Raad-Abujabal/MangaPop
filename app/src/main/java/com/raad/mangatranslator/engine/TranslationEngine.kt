@@ -28,7 +28,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
-import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
@@ -615,18 +614,6 @@ class TranslationEngine(
         if (imgWidth <= 0 || imgHeight <= 0) return@withContext null
 
         val prep = System.nanoTime()
-        bitmapLease?.retain()
-        val base64Image = try {
-            withContext(Dispatchers.Default) encodeBlock@{
-                if (bitmap.isRecycled) return@encodeBlock null
-                val stream = ByteArrayOutputStream()
-                if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 82, stream)) return@encodeBlock null
-                Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)
-            }
-        } finally {
-            bitmapLease?.finish()
-        } ?: return@withContext null
-
         val content = if (readingMode == "novel") "all narrative paragraphs" else
             "all speech bubbles and captions in this comic"
         val prompt = """
@@ -645,7 +632,7 @@ class TranslationEngine(
                         add(JsonObject().apply {
                             val inlineData = JsonObject().apply {
                                 addProperty("mime_type", "image/jpeg")
-                                addProperty("data", base64Image)
+                                addProperty("data", "__JPEG_PAYLOAD__")
                             }
                             add("inline_data", inlineData)
                         })
@@ -660,7 +647,26 @@ class TranslationEngine(
         // Keep the model configurable; credentials are sent only in the API key header.
         val url = "${geminiBaseUrl.trimEnd('/')}/v1beta/models/$geminiModel:generateContent"
         val mediaType = "application/json; charset=utf-8".toMediaType()
-        val body = jsonPayload.toString().toRequestBody(mediaType)
+        // Serialize only the small JSON envelope. Stream the same native-resolution
+        // JPEG through Base64 into Okio; snapshot shares the segments for safe retries.
+        val envelope = jsonPayload.toString()
+        val split = envelope.indexOf("__JPEG_PAYLOAD__")
+        check(split >= 0)
+        bitmapLease?.retain()
+        val body = try {
+            withContext(Dispatchers.Default) encodeBlock@{
+                if (bitmap.isRecycled) return@encodeBlock null
+                val buffer = okio.Buffer().writeUtf8(envelope, 0, split)
+                val encoded = android.util.Base64OutputStream(
+                    buffer.outputStream(), Base64.NO_WRAP or Base64.NO_CLOSE
+                ).use { bitmap.compress(Bitmap.CompressFormat.JPEG, 82, it) }
+                if (!encoded) return@encodeBlock null
+                buffer.writeUtf8(envelope, split + "__JPEG_PAYLOAD__".length, envelope.length)
+                buffer.snapshot().toRequestBody(mediaType)
+            }
+        } finally {
+            bitmapLease?.finish()
+        } ?: return@withContext null
 
         val request = Request.Builder()
             .url(url)

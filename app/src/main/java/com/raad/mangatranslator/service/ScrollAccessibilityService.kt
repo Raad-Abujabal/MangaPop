@@ -103,10 +103,11 @@ class ScrollAccessibilityService : AccessibilityService() {
     @Volatile
     private var isScrolling = false
     private val motion = MotionWindow()
+    private var workAt = 0L
 
     private val scrollStopRunnable = Runnable {
         isScrolling = false
-        ScreenCaptureService.instance?.onScrollStopped()
+        ScreenCaptureService.instance?.onScrollStopped(workAt)
     }
 
     private val contentChangeRunnable = Runnable {
@@ -150,7 +151,9 @@ class ScrollAccessibilityService : AccessibilityService() {
                 }
                 handler.removeCallbacks(scrollStopRunnable)
                 handler.removeCallbacks(contentChangeRunnable)
-                handler.postDelayed(scrollStopRunnable, motion.settle(event.eventTime))
+                val plan = motion.plan(event.eventTime, SystemClock.uptimeMillis())
+                workAt = plan.workAtMs
+                handler.postDelayed(scrollStopRunnable, plan.captureInMs)
             }
 
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {

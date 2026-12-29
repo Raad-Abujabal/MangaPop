@@ -794,7 +794,10 @@ class ScreenCaptureService : Service() {
         coordinator.onScrollStarted()
     }
 
-    fun onScrollStopped() {
+    private var workAtMs = 0L
+
+    fun onScrollStopped(readyAtMs: Long = 0L) {
+        workAtMs = readyAtMs
         coordinator.onScrollStopped()
     }
 
@@ -934,6 +937,16 @@ class ScreenCaptureService : Service() {
         val croppedBitmap = checkNotNull(frame.bitmap)
         val geminiLease = CompletionLease { if (!croppedBitmap.isRecycled) croppedBitmap.recycle() }
         return try {
+            // An exact cache hit above needs no further work. For a miss, allow
+            // a new scroll to cancel the owned bitmap before OCR or a provider call.
+            val remaining = workAtMs - android.os.SystemClock.uptimeMillis()
+            if (remaining > 0) {
+                val gate = System.nanoTime()
+                delay(remaining)
+                trace.record("settle", gate)
+                if (gen != currentGeneration.get() || captureSession !== session || MainActivity.isOnScreen)
+                    return PipelineResult.TransientFailure()
+            }
             // Never show an old page's translations while a different frame is being processed.
             if (hadBubbles && lastFrameSignature != null) ghostOverlay?.clearImmediately()
             lastFrameSignature = null
@@ -1073,13 +1086,19 @@ class ScreenCaptureService : Service() {
                 val translationStartedAt = android.os.SystemClock.elapsedRealtime()
                 val batchResult = try {
                     if (geminiTextKey != null) {
-                        val textResult = withTimeoutOrNull(5000L) {
+                        val trace = activeTrace
+                        val before = trace?.requestCount
+                        val budget = geminiTextBackoff.requestBudgetMs(texts.size, texts.sumOf { it.length })
+                        val textResult = withTimeoutOrNull(budget) {
                             translationEngine.translateNovelWithGemini(texts, selectedLanguage, geminiTextKey)
                         }
                         if (textResult == null) {
                             geminiTextBackoff.recordFailure(android.os.SystemClock.elapsedRealtime())
-                            Log.i("MangaPopPerf", "gen=$gen stage=gemini_text_unavailable pause_ms=30000")
+                            Log.i("MangaPopPerf", "gen=$gen stage=gemini_text_unavailable pause_ms=30000 budget_ms=$budget")
                             return PipelineResult.TransientFailure()
+                        }
+                        if (trace != null && before != trace.requestCount) {
+                            geminiTextBackoff.observedNetwork(android.os.SystemClock.elapsedRealtime() - translationStartedAt)
                         }
                         geminiTextBackoff.recordSuccess()
                         textResult
