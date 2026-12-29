@@ -89,7 +89,7 @@ def run():
     table = [
         "## API 34 isolated comparison (A B B A)",
         "",
-        "A is the validated bounded-layout candidate (1df4dd4). B is the complete-response candidate. No external translation calls.",
+        "A is the field-tested complete-response candidate (e67b7501). B is the indexed fallback-batch candidate. No external translation calls.",
         "Vision request byte counts and SHA-256 match across all four runs.",
         "",
         "| Metric | n each | A median | B median | A P95 | B P95 | Median reduction |",

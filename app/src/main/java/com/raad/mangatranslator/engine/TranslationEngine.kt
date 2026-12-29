@@ -80,8 +80,30 @@ class TranslationEngine(
         private const val CACHE_CAPACITY = 2000
         private const val PERSISTENT_CACHE_KEY = "manga_pop_persistent_translation_cache_v1"
         private const val PERSISTENT_MAX_ENTRIES = 600
-        internal const val COALESCE_DELIMITER = "\n|||MP_SEP|||\n"
-        internal val COALESCE_SPLIT_REGEX = Regex("""\s*\|\|\|MP_SEP\|\|\|\s*""")
+        private const val BATCH_MARKER = "MP_SEP"
+        private val BATCH_BOUNDARY = Regex("""\s*\|\|\|MP_SEP_([0-9]+)\|\|\|\s*""")
+
+        internal fun encodeBatch(group: List<String>): String = buildString {
+            group.forEachIndexed { i, text ->
+                if (i > 0) append("\n|||MP_SEP_").append(i).append("|||\n")
+                append(text)
+            }
+        }
+
+        // An unchanged number of unnumbered delimiters does not guarantee
+        // that the provider retained the original sequence of bubbles.
+        internal fun decodeBatch(raw: String?, expected: Int): List<String>? {
+            if (raw.isNullOrBlank() || expected < 1) return null
+            if (expected == 1) return listOf(raw.trim())
+            val boundaries = BATCH_BOUNDARY.findAll(raw).toList()
+            if (boundaries.size != expected - 1 ||
+                boundaries.withIndex().any { (i, match) -> match.groupValues[1] != (i + 1).toString() }) return null
+            val values = BATCH_BOUNDARY.split(raw).map { it.trim() }
+            if (values.size != expected || values.any {
+                    it.isBlank() || it.contains(BATCH_MARKER, ignoreCase = true)
+                }) return null
+            return values
+        }
     }
 
     internal val modelId get() = geminiModel
@@ -203,7 +225,13 @@ class TranslationEngine(
         var nonEmptyTotal = 0
         val context = if (enableSingleRequestCoalescing && texts.size > 1) pageContext(texts) else null
         fun keyFor(text: String): String {
-            val provider = if (context != null && text.length < 24) "gtx_$context" else "gtx"
+            // Old coalesced replies could have been cached after misaligned
+            // separators. Do not reuse those entries in the indexed route.
+            val provider = when {
+                context != null && text.length < 24 -> "gtx_indexed_v2_$context"
+                enableSingleRequestCoalescing -> "gtx_indexed_v2"
+                else -> "gtx"
+            }
             return makeCacheKey(text, sourceLang, targetLang, provider)
         }
 
@@ -256,7 +284,7 @@ class TranslationEngine(
         var used = 0
         for (text in unique) {
             val encoded = URLEncoder.encode(text, "UTF-8").length
-            val batchable = enableSingleRequestCoalescing && !text.contains("|||MP_SEP|||")
+            val batchable = enableSingleRequestCoalescing && !text.contains(BATCH_MARKER, ignoreCase = true)
             val cost = encoded + 36
             if (groups.isEmpty() || !batchable || groups.last().size >= 12 || used + cost > 5400) {
                 groups.add(mutableListOf())
@@ -276,12 +304,9 @@ class TranslationEngine(
                         val group = work.getOrNull(index.getAndIncrement()) ?: break
                         val reply = try {
                             val raw = requestSemaphore.withPermit {
-                                translateTextFreeInternal(group.joinToString(COALESCE_DELIMITER), sourceLang, targetLang)
+                                translateTextFreeInternal(encodeBatch(group), sourceLang, targetLang)
                             }
-                            val parts = if (group.size == 1) listOfNotNull(raw)
-                                else raw?.split(COALESCE_SPLIT_REGEX)?.map { it.trim() }.orEmpty()
-                            val valid = parts.size == group.size && parts.all { it.isNotBlank() }
-                            Reply(group, parts.takeIf { valid }, null)
+                            Reply(group, decodeBatch(raw, group.size), null)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {

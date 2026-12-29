@@ -85,7 +85,7 @@ jobs:
         with:
           persist-credentials: false
           # Previously validated 2.2.0 RC; compare the isolated OCR change directly.
-          ref: 1df4dd402d6a08300ea203a6c4890931bcc0d16e
+          ref: e67b75011a1a527813f74353d9f1e68e4207a1fa
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

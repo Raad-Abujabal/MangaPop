@@ -460,7 +460,7 @@ class StabilityRegressionTest {
             server.enqueue(
                 MockResponse()
                     .setResponseCode(200)
-                    .setBody("""[[["مرحبا بك\n|||MP_SEP|||\nكيف حالك؟\n|||MP_SEP|||\nلنذهب الآن","Hello\n|||MP_SEP|||\nHow are you?\n|||MP_SEP|||\nLet's go now",null,null,1]],null,"en"]""")
+                    .setBody("""[[["مرحبا بك\n|||MP_SEP_1|||\nكيف حالك؟\n|||MP_SEP_2|||\nلنذهب الآن","Hello\n|||MP_SEP_1|||\nHow are you?\n|||MP_SEP_2|||\nLet's go now",null,null,1]],null,"en"]""")
             )
 
             val batch = listOf("Hello", "How are you?", "Let's go now")
