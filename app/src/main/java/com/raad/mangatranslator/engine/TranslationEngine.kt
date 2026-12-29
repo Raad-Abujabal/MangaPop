@@ -750,7 +750,7 @@ class TranslationEngine(
                                 }
                                 val body = res.body ?: return@use StreamReply()
                                 if (body.contentType()?.subtype != "event-stream") {
-                                    return@use StreamReply(parseAndValidateGeminiResponse(body.string(), width, height, top))
+                                    return@use StreamReply(parseAndValidateGeminiResponse(body.string(), width, height, top, requireComplete = true))
                                 }
                                 val source = body.source()
                                 val parser = VisionStream()
@@ -832,7 +832,7 @@ class TranslationEngine(
                     try {
                         val bodyString = res.body?.string() ?: ""
                         val parseStart = System.nanoTime()
-                        val results = parseAndValidateGeminiResponse(bodyString, width, height, topOffsetPx)
+                        val results = parseAndValidateGeminiResponse(bodyString, width, height, topOffsetPx, requireComplete = true)
                         continuation.context[PageTrace]?.record("parse", parseStart, "provider=vision")
                         continuation.resume(results)
                     } catch (e: Exception) {
@@ -849,7 +849,8 @@ class TranslationEngine(
         jsonString: String,
         width: Int,
         height: Int,
-        topOffsetPx: Int
+        topOffsetPx: Int,
+        requireComplete: Boolean = false
     ): List<TranslatedBubble>? {
         return try {
             val root = JsonParser.parseString(jsonString).asJsonObject
@@ -880,8 +881,11 @@ class TranslationEngine(
 
             if (parsedArray == null || parsedArray.size() == 0) return null
 
-            // Never cache a partially malformed page as a complete translation.
-            parseBoxes(parsedArray, width, height, topOffsetPx).takeIf { it.size == parsedArray.size() && it.isNotEmpty() }
+            // Retain the partial parser for callers inspecting valid items.
+            // Actual provider requests require a complete page before caching.
+            parseBoxes(parsedArray, width, height, topOffsetPx).takeIf {
+                it.isNotEmpty() && (!requireComplete || it.size == parsedArray.size())
+            }
         } catch (_: Exception) {
             null
         }

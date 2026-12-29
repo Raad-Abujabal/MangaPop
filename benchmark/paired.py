@@ -89,7 +89,7 @@ def run():
     table = [
         "## API 34 isolated comparison (A B B A)",
         "",
-        "A is the validated OCR candidate (45ec00b). B is the bounded manga-layout candidate. No external translation calls.",
+        "A is the validated bounded-layout candidate (1df4dd4). B is the complete-response candidate. No external translation calls.",
         "Vision request byte counts and SHA-256 match across all four runs.",
         "",
         "| Metric | n each | A median | B median | A P95 | B P95 | Median reduction |",

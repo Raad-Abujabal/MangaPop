@@ -465,6 +465,8 @@ class MangaPopLogicUnitTest {
         assertEquals(2, results!!.size)
         assertEquals("صحيح 1", results[0].translatedText)
         assertEquals("صحيح 2", results[1].translatedText)
+        // The network path must not advertise these partial results as a complete page.
+        assertNull(engine.parseAndValidateGeminiResponse(mockJson, 1080, 2400, 0, requireComplete = true))
     }
 
     // 15. اختبار تبديل ترتيب أسطر الإدخال لا يكسر ترتيب القراءة (GeometricReadingOrder Transitivity)
