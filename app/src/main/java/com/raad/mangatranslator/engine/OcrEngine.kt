@@ -369,7 +369,7 @@ object BalloonCavityDetector {
     }
 }
 
-class OcrEngine {
+class OcrEngine(private val enableUniformCrop: Boolean = true) {
 
     companion object {
         private const val TAG = "OcrEngine"
@@ -453,7 +453,8 @@ class OcrEngine {
         topOffsetPx: Int,
         readingMode: String,
         lease: CompletionLease,
-        nativeSize: Boolean = false
+        nativeSize: Boolean = false,
+        allowCrop: Boolean = true
     ): OcrResult {
         if (isClosed.get()) return OcrResult.Failure(IllegalStateException("OcrEngine is closed"))
         if (bitmap.isRecycled) return OcrResult.Failure(IllegalStateException("Input bitmap already recycled"))
@@ -469,6 +470,9 @@ class OcrEngine {
         val begin = System.nanoTime()
         nativePermit.acquire()
         var taskBitmap: Bitmap? = null
+        var cropX = 0
+        var cropY = 0
+        var croppedInput = false
         var registered = false
         val finished = AtomicBoolean(false)
         lease.retain()
@@ -498,9 +502,31 @@ class OcrEngine {
                 Bitmap.createScaledBitmap(bitmap, scaledWidth, scaledHeight, true)
             }
             taskBitmap = scaled
+            // The candidate keeps the same scale and all non-white pixels.
+            // Do not alter novel OCR or the full-resolution language rescue.
+            if (enableUniformCrop && allowCrop && !isNovel && !nativeSize &&
+                scaledWidth >= 256 && scaledHeight >= 256 &&
+                scaled.getPixel(0, 0) == -1 &&
+                scaled.getPixel(scaledWidth - 1, 0) == -1 &&
+                scaled.getPixel(0, scaledHeight - 1) == -1 &&
+                scaled.getPixel(scaledWidth - 1, scaledHeight - 1) == -1) {
+                val cropStart = System.nanoTime()
+                val pixelBuffer = IntArray(scaledWidth * scaledHeight)
+                scaled.getPixels(pixelBuffer, 0, scaledWidth, 0, 0, scaledWidth, scaledHeight)
+                val crop = UniformOcrCrop.plan(pixelBuffer, scaledWidth, scaledHeight)
+                if (crop != null) {
+                    val cropped = Bitmap.createBitmap(scaled, crop.left, crop.top, crop.width, crop.height)
+                    taskBitmap = cropped
+                    cropX = crop.left
+                    cropY = crop.top
+                    croppedInput = true
+                    if (scaled !== bitmap && scaled !== cropped) scaled.recycle()
+                    trace?.record("ocr_crop", cropStart, "width=${crop.width} height=${crop.height}")
+                }
+            }
             trace?.record("ocr_prepare", begin)
             val ocrStart = System.nanoTime()
-            try { processImageCancellable(recognizer, scaled, finishNative) }
+            try { processImageCancellable(recognizer, checkNotNull(taskBitmap), finishNative) }
             finally { trace?.record("ocr", ocrStart) }
         } catch (e: CancellationException) {
             if (!registered) {
@@ -593,10 +619,10 @@ class OcrEngine {
 
                     val clustered = clusterLinesIntoBubbles(validLines, scaledWidth, scaledHeight)
                     for (c in clustered) {
-                        val origLeft = (c.bounds.left * invScale).roundToInt()
-                        val origTop = (c.bounds.top * invScale).roundToInt() + topOffsetPx
-                        val origRight = (c.bounds.right * invScale).roundToInt()
-                        val origBottom = (c.bounds.bottom * invScale).roundToInt() + topOffsetPx
+                        val origLeft = ((c.bounds.left + cropX) * invScale).roundToInt()
+                        val origTop = ((c.bounds.top + cropY) * invScale).roundToInt() + topOffsetPx
+                        val origRight = ((c.bounds.right + cropX) * invScale).roundToInt()
+                        val origBottom = ((c.bounds.bottom + cropY) * invScale).roundToInt() + topOffsetPx
 
                         val adjustedRect = Rect(
                             max(0, origLeft),
@@ -648,7 +674,10 @@ class OcrEngine {
 
             trace?.record("grouping", groupingStart, "count=${candidates.size}")
             if (candidates.isEmpty()) {
-                OcrResult.Empty
+                // An empty cropped recognition is never accepted as authoritative.
+                if (cropX != 0 || cropY != 0 || croppedInput) {
+                    recognizeOwned(bitmap, language, topOffsetPx, readingMode, lease, nativeSize, allowCrop = false)
+                } else OcrResult.Empty
             } else {
                 OcrResult.Success(candidates)
             }

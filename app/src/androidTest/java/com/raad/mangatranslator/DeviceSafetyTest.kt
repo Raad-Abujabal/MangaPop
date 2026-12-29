@@ -133,4 +133,25 @@ class DeviceSafetyTest {
             }
         } finally { a.recycle(); b.recycle() }
     }
+
+    @Test fun sparseOcrCropPreservesTextAndScreenCoordinates() = runBlocking<Unit> {
+        val b = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        b.eraseColor(Color.WHITE)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 54f; color = Color.BLACK }
+        Canvas(b).drawText("Please wait for me", 280f, 1010f, paint)
+        val reference = OcrEngine(enableUniformCrop = false)
+        val candidate = OcrEngine()
+        try {
+            val a = reference.recognizeText(b, "en", 37, "manga") as OcrResult.Success
+            val c = candidate.recognizeText(b, "en", 37, "manga") as OcrResult.Success
+            assertEquals(a.candidates.map { it.text }, c.candidates.map { it.text })
+            assertTrue(c.candidates.any { it.text.contains("wait", ignoreCase = true) })
+            for ((before, after) in a.candidates.zip(c.candidates)) {
+                assertTrue(kotlin.math.abs(before.bounds.left - after.bounds.left) <= 30)
+                assertTrue(kotlin.math.abs(before.bounds.top - after.bounds.top) <= 30)
+                assertTrue(kotlin.math.abs(before.bounds.right - after.bounds.right) <= 30)
+                assertTrue(kotlin.math.abs(before.bounds.bottom - after.bounds.bottom) <= 30)
+            }
+        } finally { reference.close(); candidate.close(); b.recycle() }
+    }
 }

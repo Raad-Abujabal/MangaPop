@@ -50,6 +50,7 @@ def measure(tag, package, samples, payloads, accuracy):
             exact[key].append(int(fields["exact"]))
             if fields["trial"] != "0":
                 timings["OCR warm ms"].append(int(fields["ms"]))
+                timings["OCR " + key + " warm ms"].append(int(fields["ms"]))
         elif fields.get("stage") == "request_prep" and fields.get("provider") == "vision":
             prep.append(int(fields["us"]))
 
@@ -60,10 +61,11 @@ def measure(tag, package, samples, payloads, accuracy):
     timings["Vision 45 prep us"] = prep[26:]
     if len(exact) != 6 or any(len(v) != 4 for v in exact.values()):
         raise ValueError("Incomplete OCR fixture")
-    if len(timings) != 14:
+    if len(timings) != 20:
         raise ValueError("Missing timing series")
     for name, data in timings.items():
-        if len(data) != (18 if name == "OCR warm ms" else 20):
+        expected = 18 if name == "OCR warm ms" else (3 if name.startswith("OCR ") else 20)
+        if len(data) != expected:
             raise ValueError("Incomplete " + name)
         samples[tag[0]][name].extend(data)
     payloads.append(digests)
@@ -87,7 +89,7 @@ def run():
     table = [
         "## API 34 isolated comparison (A B B A)",
         "",
-        "A is 2.1.0. B is the candidate. No external translation calls.",
+        "A is the validated 2.2.0 RC (0af656c). B is the OCR candidate. No external translation calls.",
         "Vision request byte counts and SHA-256 match across all four runs.",
         "",
         "| Metric | n each | A median | B median | A P95 | B P95 | Median reduction |",

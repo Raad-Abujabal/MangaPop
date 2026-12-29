@@ -84,8 +84,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          # 2.1.0 production sources plus the identical benchmark suite.
-          ref: 45e4a1c78f82e24e20715b0d45e241c348a93acd
+          # Previously validated 2.2.0 RC; compare the isolated OCR change directly.
+          ref: 0af656c09ce1514ef167b65ab30c2cc1cc9a1c6a
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
