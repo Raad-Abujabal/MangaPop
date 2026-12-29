@@ -856,7 +856,10 @@ class TranslationEngine(
             val candidates = root.getAsJsonArray("candidates") ?: return null
             if (candidates.size() == 0) return null
 
-            val content = candidates[0].asJsonObject.getAsJsonObject("content") ?: return null
+            val candidate = candidates[0].asJsonObject
+            val reason = candidate.get("finishReason")?.asString
+            if (reason != null && reason != "STOP") return null
+            val content = candidate.getAsJsonObject("content") ?: return null
             val parts = content.getAsJsonArray("parts") ?: return null
 
             var parsedArray: JsonArray? = null
@@ -877,7 +880,8 @@ class TranslationEngine(
 
             if (parsedArray == null || parsedArray.size() == 0) return null
 
-            parseBoxes(parsedArray, width, height, topOffsetPx).takeIf { it.isNotEmpty() }
+            // Never cache a partially malformed page as a complete translation.
+            parseBoxes(parsedArray, width, height, topOffsetPx).takeIf { it.size == parsedArray.size() && it.isNotEmpty() }
         } catch (_: Exception) {
             null
         }
@@ -887,6 +891,7 @@ class TranslationEngine(
         parsedArray: JsonArray, width: Int, height: Int, topOffsetPx: Int
     ): List<TranslatedBubble> {
         val results = mutableListOf<TranslatedBubble>()
+        if (width <= 0 || height <= 0) return results
 
         for (elem in parsedArray) {
             try {
@@ -905,19 +910,21 @@ class TranslationEngine(
                 if (rawYmin >= rawYmax || rawXmin >= rawXmax) continue
                 if (rawYmin < 0f || rawXmin < 0f || rawYmax > 1000f || rawXmax > 1000f) continue
 
-                val translation = obj.get("translation")?.asString?.trim() ?: continue
+                val value = obj.get("translation") ?: continue
+                if (!value.isJsonPrimitive || !value.asJsonPrimitive.isString) continue
+                val translation = value.asString.trim()
                 if (translation.isEmpty()) continue
 
-                val ymin = (rawYmin / 1000f * height).coerceIn(0f, height.toFloat())
-                val xmin = (rawXmin / 1000f * width).coerceIn(0f, width.toFloat())
-                val ymax = (rawYmax / 1000f * height).coerceIn(ymin + 1f, height.toFloat())
-                val xmax = (rawXmax / 1000f * width).coerceIn(xmin + 1f, width.toFloat())
+                val ymin = (rawYmin / 1000f * height).roundToInt().coerceIn(0, height - 1)
+                val xmin = (rawXmin / 1000f * width).roundToInt().coerceIn(0, width - 1)
+                val ymax = (rawYmax / 1000f * height).roundToInt().coerceIn(ymin + 1, height)
+                val xmax = (rawXmax / 1000f * width).roundToInt().coerceIn(xmin + 1, width)
 
                 val rect = Rect(
-                    xmin.roundToInt(),
-                    (ymin + topOffsetPx).roundToInt(),
-                    xmax.roundToInt(),
-                    (ymax + topOffsetPx).roundToInt()
+                    xmin,
+                    ymin + topOffsetPx,
+                    xmax,
+                    ymax + topOffsetPx
                 )
 
                 results.add(

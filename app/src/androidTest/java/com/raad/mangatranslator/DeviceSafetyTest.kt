@@ -303,4 +303,18 @@ class DeviceSafetyTest {
             assertEquals(single, view.getRenderableBubbles().single().maskRectF)
         }
     }
+
+    @Test fun visionRejectsIncompletePagesAndKeepsSubpixelEdgeBoxes() {
+        val engine = TranslationEngine()
+        val gson = Gson()
+        fun reply(items: String, reason: String = "STOP"): String =
+            """{"candidates":[{"content":{"parts":[{"text":${gson.toJson(items)}}]},"finishReason":"$reason"}]}"""
+        val valid = """{"box_2d":[999.8,999.8,1000,1000],"translation":"نعم"}"""
+        val parsed = engine.parseAndValidateGeminiResponse(reply("[$valid]"), 100, 100, 20)
+        assertEquals(android.graphics.Rect(99,119,100,120), parsed?.single()?.bounds)
+        assertEquals("نعم", parsed?.single()?.translatedText)
+        assertNull(engine.parseAndValidateGeminiResponse(reply("[$valid]", "MAX_TOKENS"),100,100,20))
+        assertNull(engine.parseAndValidateGeminiResponse(reply("""[$valid,{"box_2d":[1,2,3,4],"translation":42}]"""),100,100,20))
+        assertNull(engine.parseAndValidateGeminiResponse(reply("""[$valid,{"box_2d":[3,2,1,4],"translation":"خطأ"}]"""),100,100,20))
+    }
 }
