@@ -413,6 +413,12 @@ class OcrEngine {
                 if (initial !== OcrResult.Empty || (language != "auto" && !rescue)) return@withContext initial
                 // Auto historically used Latin only. Only retry an empty result. Never
                 // override the reader's language or run several native tasks at once.
+                // For failed Vision only, compare the bounded rescue candidates:
+                // the Korean model can hallucinate Hangul on Japanese pages.
+                // Normal auto and explicitly selected OCR keep their existing path.
+                var best: OcrResult.Success? = null
+                var bestScore = 0
+                var failure: OcrResult.Failure? = null
                 for (script in AutoScript.retryOrder) {
                     coroutineContext.ensureActive()
                     val start = System.nanoTime()
@@ -420,11 +426,21 @@ class OcrEngine {
                     val matches = (attempt as? OcrResult.Success)?.candidates?.filter {
                         AutoScript.matches(script, it.text)
                     }.orEmpty()
-                    coroutineContext[PageTrace]?.record("ocr_retry", start, "lang=$script count=${matches.size}")
-                    if (matches.isNotEmpty()) return@withContext OcrResult.Success(matches, script.takeIf { rescue })
-                    if (attempt is OcrResult.Failure) return@withContext attempt
+                    val score = AutoScript.evidence(script, matches.map { it.text })
+                    coroutineContext[PageTrace]?.record("ocr_retry", start, "lang=$script count=${matches.size} evidence=$score")
+                    if (matches.isNotEmpty()) {
+                        if (!rescue) return@withContext OcrResult.Success(matches)
+                        if (score > bestScore) {
+                            best = OcrResult.Success(matches, script)
+                            bestScore = score
+                        }
+                    }
+                    if (attempt is OcrResult.Failure) {
+                        if (!rescue) return@withContext attempt
+                        if (failure == null) failure = attempt
+                    }
                 }
-                initial
+                best ?: failure ?: initial
             }
         } finally {
             lease.finish()
