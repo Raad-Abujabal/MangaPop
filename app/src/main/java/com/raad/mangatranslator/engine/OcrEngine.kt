@@ -504,7 +504,10 @@ class OcrEngine(private val enableUniformCrop: Boolean = true) {
             taskBitmap = scaled
             // The candidate keeps the same scale and all non-white pixels.
             // Do not alter novel OCR or the full-resolution language rescue.
+            // Japanese and other non-Latin models keep the original input: the paired
+            // benchmark demonstrated a Japanese exact-match regression after cropping.
             if (enableUniformCrop && allowCrop && !isNovel && !nativeSize &&
+                language.lowercase() in setOf("en", "english") &&
                 scaledWidth >= 256 && scaledHeight >= 256 &&
                 scaled.getPixel(0, 0) == -1 &&
                 scaled.getPixel(scaledWidth - 1, 0) == -1 &&

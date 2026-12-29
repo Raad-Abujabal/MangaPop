@@ -154,4 +154,38 @@ class DeviceSafetyTest {
             }
         } finally { reference.close(); candidate.close(); b.recycle() }
     }
+
+    @Test fun cropCandidateMatchesReferenceOnDenseAndSmallLatinText() = runBlocking<Unit> {
+        val reference = OcrEngine(enableUniformCrop = false)
+        val candidate = OcrEngine()
+        try {
+            for (dense in listOf(false, true)) {
+                val b = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+                try {
+                    b.eraseColor(Color.WHITE)
+                    val canvas = Canvas(b)
+                    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 28f; color = Color.BLACK }
+                    canvas.drawText("Please wait for me", 280f, 910f, paint)
+                    canvas.drawText("We can catch the train", 280f, 1010f, paint)
+                    if (dense) {
+                        canvas.drawRect(0f, 0f, 1080f, 100f, paint)
+                        canvas.drawRect(0f, 1820f, 1080f, 1920f, paint)
+                    }
+                    val a = reference.recognizeText(b, "en", 37, "manga")
+                    val c = candidate.recognizeText(b, "en", 37, "manga")
+                    assertTrue(a is OcrResult.Success)
+                    assertTrue(c is OcrResult.Success)
+                    val before = (a as OcrResult.Success).candidates
+                    val after = (c as OcrResult.Success).candidates
+                    assertEquals(before.map { it.text }, after.map { it.text })
+                    for ((x, y) in before.zip(after)) {
+                        assertTrue(kotlin.math.abs(x.bounds.left - y.bounds.left) <= 30)
+                        assertTrue(kotlin.math.abs(x.bounds.top - y.bounds.top) <= 30)
+                        assertTrue(kotlin.math.abs(x.bounds.right - y.bounds.right) <= 30)
+                        assertTrue(kotlin.math.abs(x.bounds.bottom - y.bounds.bottom) <= 30)
+                    }
+                } finally { b.recycle() }
+            }
+        } finally { reference.close(); candidate.close() }
+    }
 }
