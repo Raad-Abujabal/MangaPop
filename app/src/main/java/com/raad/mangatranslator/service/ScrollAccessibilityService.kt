@@ -201,7 +201,7 @@ class ScrollAccessibilityService : AccessibilityService() {
                 handler.removeCallbacks(contentChangeRunnable)
                 val plan = motion.plan(event.eventTime, SystemClock.uptimeMillis())
                 workAt = plan.workAtMs
-                handler.postDelayed(scrollStopRunnable, ScrollGuard.captureDelay(plan.captureInMs))
+                handler.postDelayed(scrollStopRunnable, plan.lookupInMs)
             }
 
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {

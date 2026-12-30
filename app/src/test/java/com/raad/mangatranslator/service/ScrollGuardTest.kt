@@ -5,6 +5,30 @@ import org.junit.Test
 import java.nio.ByteBuffer
 
 class ScrollGuardTest {
+    @Test fun longSwipeDebouncesLookupsWithoutMovingTheProviderGate() {
+        for (gap in listOf(60L, 80L, 106L, 120L)) {
+            val motion = MotionWindow()
+            repeat(20) { i ->
+                val t = 1000L + i * gap
+                val plan = motion.plan(t, t + 40)
+                if (i >= 2) {
+                    assertTrue(plan.lookupInMs > gap)
+                    assertEquals(t + gap + 55L, plan.workAtMs)
+                } else assertTrue(plan.lookupInMs <= 50L)
+                assertTrue(t + 40 + plan.lookupInMs <= plan.workAtMs)
+            }
+            assertEquals(50L, motion.plan(6000, 6040).lookupInMs)
+        }
+    }
+
+    @Test fun highFrequencyEventsStillUseEarlyLookup() {
+        val motion = MotionWindow()
+        repeat(20) { i ->
+            val t = 1000L + 40 * i
+            assertEquals(50L, motion.plan(t, t + 40).lookupInMs)
+        }
+    }
+
     @Test fun earlyLookupNeverExtendsTheDeadline() {
         assertEquals(50L, ScrollGuard.captureDelay(175))
         assertEquals(24L, ScrollGuard.captureDelay(24))

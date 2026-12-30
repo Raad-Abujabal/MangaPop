@@ -99,7 +99,7 @@ internal class MotionWindow {
             samples == 2 && interval in 75L..135L -> (64L - age).coerceAtLeast(24L)
             else -> wait
         }
-        return ScrollPlan(replayWait, deliveredMs + wait)
+        return ScrollPlan(replayWait, deliveredMs + wait, samples >= 3 && interval >= 50L)
     }
 
     fun settle(now: Long): Long {
@@ -116,4 +116,8 @@ internal class MotionWindow {
     }
 }
 
-internal data class ScrollPlan(val captureInMs: Long, val workAtMs: Long)
+internal data class ScrollPlan(val captureInMs: Long, val workAtMs: Long, private val sustained: Boolean) {
+    // After three spaced notifications the 50 ms shortcut can run between
+    // every pair of events. Respect the existing quiet window in that case.
+    val lookupInMs: Long get() = if (sustained) captureInMs else ScrollGuard.captureDelay(captureInMs)
+}

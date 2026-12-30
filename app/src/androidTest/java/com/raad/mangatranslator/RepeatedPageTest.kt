@@ -28,6 +28,34 @@ import java.nio.ByteBuffer
 /** Sustained local processing on a disposable runner. Never opens the user's reader or network. */
 @RunWith(AndroidJUnit4::class)
 class RepeatedPageTest {
+    @Test fun compareMidGestureReplaysWithFixedInputTimes() {
+        val cache = FrameReplayCache()
+        val row = TranslatedBubble(Rect(100, 100, 290, 280), "", "انتظر")
+        val frame = FrameSignature("fixture", 1080, 1925, "manga", "en",
+            0L, intArrayOf(), exactDigest = "known")
+        cache.put(frame, listOf(row))
+        var before = 0
+        var after = 0
+        for (gap in listOf(60L, 80L, 106L, 120L)) {
+            val motion = com.raad.mangatranslator.service.MotionWindow()
+            repeat(20) { i ->
+                val t = 1000L + i * gap
+                val plan = motion.plan(t, t + 40)
+                if (i == 19) {
+                    assertEquals(listOf(row), cache.findMatch(frame))
+                    assertNull(cache.findMatch(frame.copy(exactDigest = "new")))
+                } else {
+                    // Count opportunities, not display frames. Fixed deliveries 40 ms after event.
+                    if (minOf(50L, plan.captureInMs) < gap && cache.findMatch(frame) != null) before++
+                    if (plan.lookupInMs < gap && cache.findMatch(frame) != null) after++
+                }
+            }
+        }
+        Log.i("MPDevice", "midGestureReplayDue old=$before new=$after")
+        assertEquals(76, before)
+        assertEquals(8, after)
+    }
+
     @Test fun exactMarginsReplayAfterToolbarShiftWithoutMovingCachedBoxes() {
         val pixels = ScreenPixels()
         val cache = FrameReplayCache(24)

@@ -867,7 +867,8 @@ class ScreenCaptureService : Service() {
      * to TYPE_ACCESSIBILITY_OVERLAY (full 1.0f opacity + exempted touch pass-through).
      */
     fun onAccessibilityServiceConnected(accService: ScrollAccessibilityService) {
-        manualPending = false
+        // Rebinding while paused must not turn a pending manual tap into power-off.
+        if (accService.following) manualPending = false
         val overlay = ghostOverlay ?: return
         if (isUsingAccessibilityOverlay) return
         try {
