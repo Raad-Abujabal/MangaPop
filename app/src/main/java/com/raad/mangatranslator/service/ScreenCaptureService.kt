@@ -462,11 +462,22 @@ class ScreenCaptureService : Service() {
     private val isCleaningUp = AtomicBoolean(false)
     private var lastFrameSignature: FrameSignature? = null
 
+    private val appOps by lazy { getSystemService(android.app.AppOpsManager::class.java) }
+    private val overlayChanged = android.app.AppOpsManager.OnOpChangedListener { _, pkg ->
+        if (pkg == packageName) serviceScope.launch {
+            if (!android.provider.Settings.canDrawOverlays(this@ScreenCaptureService)) {
+                Log.i("MangaPopPerf", "stage=overlay_revoked")
+                stopCaptureService()
+            }
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         instance = this
+        appOps.startWatchingMode(android.app.AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, packageName, overlayChanged)
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         fetchDisplayMetrics()
         createNotificationChannel()
@@ -499,6 +510,10 @@ class ScreenCaptureService : Service() {
                     }
                 }
 
+                if (!android.provider.Settings.canDrawOverlays(this)) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 isCleaningUp.set(false)
                 startForegroundNotification()
 
@@ -515,6 +530,7 @@ class ScreenCaptureService : Service() {
                     try {
                         initMediaProjection(resultCode, resultData)
                         attachOverlays()
+                        ReadingSession.update()
                     } catch (e: Exception) {
                         Log.e(TAG, "Unable to start capture", e)
                         Toast.makeText(this, "تعذر بدء مشاركة الشاشة. أعد تشغيل المترجم وامنح الإذن.", Toast.LENGTH_LONG).show()
@@ -734,7 +750,7 @@ class ScreenCaptureService : Service() {
                     overlayWindowManager = windowManager
                     isUsingAccessibilityOverlay = false
                 } catch (e: Exception) {
-                    Log.e(TAG, "Failed to add ghostOverlay to windowManager", e)
+                    throw e
                 }
             }
         }
@@ -745,6 +761,7 @@ class ScreenCaptureService : Service() {
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT
             ).apply {
@@ -768,7 +785,7 @@ class ScreenCaptureService : Service() {
                     }
                 },
                 onTranslateRequested = {
-                    Toast.makeText(this@ScreenCaptureService, "⚡ جاري التقاط وترجمة الشاشة...", Toast.LENGTH_SHORT).show()
+                    manualPending = false
                     lastFrameSignature = null
                     triggerCapture("floating_pill_tap")
                 },
@@ -785,12 +802,19 @@ class ScreenCaptureService : Service() {
                     } else {
                         floatingPill?.toggleState()
                     }
-                }
+                },
+                needsManualCapture = { manualPending && !following() }
             )
+            floatingPill?.setOnTouchListener { _, event ->
+                if (event.actionMasked == android.view.MotionEvent.ACTION_OUTSIDE) {
+                    outsideTouch()
+                    true
+                } else false
+            }
             try {
                 windowManager.addView(floatingPill, pillParams)
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to add floatingPill to windowManager", e)
+                throw e
             }
         }
     }
@@ -846,6 +870,7 @@ class ScreenCaptureService : Service() {
      * to TYPE_ACCESSIBILITY_OVERLAY (full 1.0f opacity + exempted touch pass-through).
      */
     fun onAccessibilityServiceConnected(accService: ScrollAccessibilityService) {
+        manualPending = false
         val overlay = ghostOverlay ?: return
         if (isUsingAccessibilityOverlay) return
         try {
@@ -874,6 +899,7 @@ class ScreenCaptureService : Service() {
      * Falls back cleanly to TYPE_APPLICATION_OVERLAY with Android 12+ safe touch-through opacity.
      */
     fun onAccessibilityServiceDisconnected() {
+        onFollowChoiceChanged()
         val overlay = ghostOverlay ?: return
         if (!isUsingAccessibilityOverlay) return
         try {
@@ -924,7 +950,72 @@ class ScreenCaptureService : Service() {
         }.also { it.invokeOnCompletion { lease.finish() } }
     }
 
+    private var manualPending = false
+    private var touchProbe: kotlinx.coroutines.Job? = null
+    private var checkMovement = false
+    private fun following() = ScrollAccessibilityService.instance?.following == true
+
+    fun onFollowChoiceChanged() {
+        touchProbe?.cancel()
+        checkMovement = false
+        forgetDialogue()
+        manualPending = !following()
+        coordinator.manualClear()
+    }
+
+    // ACTION_OUTSIDE provides a single touch hint. Never inspect touch coordinates,
+    // consume the gesture, retain images or start a request while following is off.
+    private fun outsideTouch() {
+        if (MainActivity.isOnScreen || !coordinator.isActive.get() || isCleaningUp.get()) return
+        touchProbe?.cancel()
+        if (!following()) {
+            onFollowChoiceChanged()
+            Log.i("MangaPopPerf", "stage=manual_clear")
+            return
+        }
+        if (coordinator.isScrolling.get() || !coordinator.isContentVisible.get()) return
+        val session = captureSession ?: return
+        val observed = currentGeneration.get()
+        // A reader can scroll without sending TYPE_VIEW_SCROLLED. Stop watching
+        // as soon as a normal event arrives. Do not continuously poll idle screens.
+        touchProbe = serviceScope.launch {
+            var first: IntArray? = null
+            repeat(18) {
+                if (observed != currentGeneration.get() || !following() || MainActivity.isOnScreen ||
+                    captureSession !== session || coordinator.isScrolling.get()) return@launch
+                val next = motionSample(session)
+                if (next != null) {
+                    val start = first
+                    if (start == null) first = next
+                    else if (ScrollGuard.moved(start, next) && observed == currentGeneration.get() &&
+                        !MainActivity.isOnScreen && following()) {
+                        Log.i("MangaPopPerf", "stage=missed_scroll")
+                        onScrollStarted()
+                        onScrollStopped()
+                        return@launch
+                    }
+                }
+                delay(if (it < 4) 48L else 92L)
+            }
+        }
+    }
+
+    private suspend fun motionSample(session: CaptureSession): IntArray? =
+        withContext(Dispatchers.Default) {
+            synchronized(readerLock) {
+                if (captureSession !== session) return@synchronized null
+                session.imageReader.acquireLatestImage()?.use { image ->
+                    val p = image.planes[0]
+                    if (p.pixelStride != 4) return@use null
+                    val top = image.height * topDeadZonePercent / 100
+                    ScrollGuard.sample(p.buffer, p.rowStride, image.width, top,
+                        (image.height - top - image.height * bottomDeadZonePercent / 100).coerceAtLeast(1))
+                }
+            }
+        }
+
     fun onScrollStarted() {
+        checkMovement = true
         if (previousDialogue?.frame?.isVisuallyIdentical(lastFrameSignature) != true) forgetDialogue()
         coordinator.onScrollStarted()
     }
@@ -1068,7 +1159,9 @@ class ScreenCaptureService : Service() {
         } ?: return PipelineResult.TransientFailure()
 
         val gate = System.nanoTime()
-        val frame = early.atAdmission(workAtMs - android.os.SystemClock.uptimeMillis()) {
+        val verify = checkMovement && !hadBubbles && following()
+        checkMovement = false
+        val admitted = early.atAdmission(workAtMs - android.os.SystemClock.uptimeMillis()) {
             trace.record("settle", gate)
             if (hadBubbles || gen != currentGeneration.get() || captureSession !== session ||
                 MainActivity.isOnScreen) null
@@ -1079,6 +1172,34 @@ class ScreenCaptureService : Service() {
                 val changed = newest != null && !early.signature.isVisuallyIdentical(newest.signature)
                 trace.record("settle_refresh", refresh, "changed=${if (changed) 1 else 0}")
                 newest
+            }
+        }
+        // The last accessibility signal can precede the end of a fling. Only
+        // miss-path frames need another display sample before paying for Vision.
+        val frame = if (!verify || admitted.replay != null) admitted else {
+            var candidate = admitted
+            val began = System.nanoTime()
+            var moved = 0
+            var accepted = false
+            try {
+                while (candidate.replay == null && moved < 48) {
+                    repeat(3) { awaitFrame() }
+                    if (captureSession !== session || gen != currentGeneration.get() ||
+                        MainActivity.isOnScreen) return PipelineResult.TransientFailure()
+                    val next = captureScreenBitmap(session, topPercent, bottomPercent,
+                        trace, route, mode, language, replace = candidate) ?: break
+                    val same = candidate.signature.isVisuallyIdentical(next.signature)
+                    if (candidate.bitmap !== next.bitmap) candidate.bitmap?.recycle()
+                    candidate = next
+                    if (same) break
+                    moved++
+                }
+                trace.record("motion_check", began, "changed=$moved")
+                if (moved >= 48) return PipelineResult.TransientFailure()
+                accepted = true
+                candidate
+            } finally {
+                if (!accepted) candidate.bitmap?.recycle()
             }
         }
         val signature = frame.signature
@@ -1453,7 +1574,9 @@ class ScreenCaptureService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
-        instance = null
+        appOps.stopWatchingMode(overlayChanged)
+        if (instance === this) instance = null
+        ReadingSession.update()
 
         val reader = overflowDialog
         overflowDialog = null

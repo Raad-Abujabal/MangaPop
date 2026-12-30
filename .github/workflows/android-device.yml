@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - perf/viewport-2.2
+      - perf/infinix-session-2.2
     paths-ignore:
       - '.github/workflows/publish-*.yml'
       - 'tools/windows-update/**'
@@ -70,11 +71,11 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Keep the exact source tree with the tested binary
-        run: git archive --format=zip --prefix=MangaPop-2.2.0/ -o "$RUNNER_TEMP/MangaPop-2.2.0-source.zip" HEAD
+        run: git archive --format=zip --prefix=MangaPop-2.2.1/ -o "$RUNNER_TEMP/MangaPop-2.2.1-source.zip" HEAD
       - uses: actions/upload-artifact@v4
         with:
           name: mangapop-source
-          path: ${{ runner.temp }}/MangaPop-2.2.0-source.zip
+          path: ${{ runner.temp }}/MangaPop-2.2.1-source.zip
           if-no-files-found: error
           retention-days: 7
   baseline:

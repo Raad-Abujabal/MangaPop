@@ -108,6 +108,22 @@ class ScrollAccessibilityService : AccessibilityService() {
 
     @Volatile
     private var isScrolling = false
+    var following = true
+        private set
+
+    fun setFollowing(enabled: Boolean) {
+        if (following == enabled) return
+        following = enabled
+        resetMotion()
+        ScreenCaptureService.instance?.onFollowChoiceChanged()
+    }
+
+    private fun resetMotion() {
+        handler.removeCallbacks(scrollStopRunnable)
+        handler.removeCallbacks(contentChangeRunnable)
+        isScrolling = false
+        offsetY = 0L
+    }
     private val motion = MotionWindow()
     private var workAt = 0L
     private var offsetY = 0L
@@ -126,6 +142,8 @@ class ScrollAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        following = getSharedPreferences(ReadingSession.PREFS, Context.MODE_PRIVATE)
+            .getBoolean(ReadingSession.FOLLOW, true)
         instance = this
         isServiceRunning = true
 
@@ -140,11 +158,12 @@ class ScrollAccessibilityService : AccessibilityService() {
         }
         serviceInfo = info
         ScreenCaptureService.instance?.onAccessibilityServiceConnected(this)
+        ReadingSession.update()
         Log.i(TAG, "ScrollAccessibilityService connected and ready.")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null || ScreenCaptureService.instance == null) return
+        if (!following || instance !== this || event == null || ScreenCaptureService.instance == null) return
 
         // Prevent self-triggering from our own overlay windows
         val pkg = event.packageName?.toString() ?: ""
@@ -271,19 +290,22 @@ class ScrollAccessibilityService : AccessibilityService() {
         }
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
+    private fun disconnected() {
+        resetMotion()
+        if (instance !== this) return
+        instance = null
         isServiceRunning = false
-        if (instance == this) {
-            instance = null
-        }
         ScreenCaptureService.instance?.onAccessibilityServiceDisconnected()
-        handler.removeCallbacks(scrollStopRunnable)
-        handler.removeCallbacks(contentChangeRunnable)
-        if (isScrolling) {
-            isScrolling = false
-            ScreenCaptureService.instance?.onScrollStopped()
-        }
-        Log.i(TAG, "ScrollAccessibilityService destroyed.")
+        ReadingSession.update()
+    }
+
+    override fun onUnbind(intent: android.content.Intent): Boolean {
+        disconnected()
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        disconnected()
+        super.onDestroy()
     }
 }

@@ -169,6 +169,7 @@ class TranslationPipelineCoordinator(
      * User pressed manual clear button.
      */
     fun manualClear() {
+        isScrolling.set(false)
         log("Event: manualClear")
         invalidate()
         renderer.clearOverlay()

@@ -1,6 +1,12 @@
 package com.raad.mangatranslator
 
-import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.ComponentName
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
+import com.raad.mangatranslator.service.ReadingSession
+import com.raad.mangatranslator.service.ScrollMode
+import com.raad.mangatranslator.service.ScrollAccessibilityService
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipboardManager
@@ -18,7 +24,6 @@ import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
-import android.view.accessibility.AccessibilityManager
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
@@ -60,6 +65,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        ReadingSession.observe(refreshSession)
+        contentResolver.registerContentObserver(
+            Settings.Secure.getUriFor(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES), false, grantObserver
+        )
         if (++started == 1) ScreenCaptureService.instance?.invalidateContent(clearOverlay = true)
     }
 
@@ -73,6 +82,8 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         launchNotice?.cancel()
         launchNotice = null
+        ReadingSession.remove(refreshSession)
+        contentResolver.unregisterContentObserver(grantObserver)
         if (--started == 0 && !isChangingConfigurations) {
             ScreenCaptureService.instance?.onReaderUncovered()
         }
@@ -115,6 +126,9 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        @Suppress("DEPRECATION")
+        val version = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
+        binding.tvVersion.text = "${getString(R.string.app_name)} v$version"
 
         setupReadingModeSelector()
         setupAutoDetectSwitch()
@@ -133,6 +147,7 @@ class MainActivity : AppCompatActivity() {
             binding.pageReading.visibility = View.GONE
         }
         binding.navSettings.setOnClickListener {
+            refreshSession()
             binding.pageHome.visibility = View.GONE
             binding.pageSettings.visibility = View.VISIBLE
             binding.pageReading.visibility = View.GONE
@@ -286,10 +301,31 @@ class MainActivity : AppCompatActivity() {
         binding.tvSourceLangLabel.alpha = if (isAutoDetect) 0.45f else 1.0f
     }
 
-    override fun onResume() {
-        super.onResume()
+    private val refreshSession: () -> Unit = {
         updatePermissionStatuses()
         updateServiceButtonState()
+    }
+    private val grantObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) = refreshSession()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshSession()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && ::binding.isInitialized) refreshSession()
+    }
+
+    private fun scrollMode(): ScrollMode {
+        val service = ComponentName(this, ScrollAccessibilityService::class.java)
+        val enabled = Settings.Secure.getString(contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+            .split(':').any { ComponentName.unflattenFromString(it) == service }
+        return ReadingSession.mode(enabled, ScrollAccessibilityService.isServiceRunning,
+            prefs.getBoolean(ReadingSession.FOLLOW, true))
     }
 
     private fun setupLanguageSpinner() {
@@ -363,9 +399,20 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnGrantAccessibility.setOnClickListener {
-            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-            startActivity(intent)
-            Toast.makeText(this, "Enable 'Raad Manga Translator' in Accessibility settings", Toast.LENGTH_LONG).show()
+            val mode = scrollMode()
+            if (mode == ScrollMode.FOLLOWING || mode == ScrollMode.PAUSED) {
+                val follow = mode == ScrollMode.PAUSED
+                prefs.edit().putBoolean(ReadingSession.FOLLOW, follow).apply()
+                ScrollAccessibilityService.instance?.setFollowing(follow)
+                refreshSession()
+                if (!follow || scrollMode() == ScrollMode.FOLLOWING) return@setOnClickListener
+            }
+            val label = getString(R.string.app_name)
+            val message = if (mode == ScrollMode.DISCONNECTED)
+                "خدمة $label مفعّلة لكن النظام فصلها. أوقفها ثم فعّلها من إمكانية الوصول."
+            else "فعّل خدمة $label في إعدادات إمكانية الوصول."
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
 
         binding.btnToggleService.setOnClickListener {
@@ -736,7 +783,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun updatePermissionStatuses() {
         val hasOverlay = Settings.canDrawOverlays(this)
-        val hasAccessibility = isAccessibilityServiceRunning()
 
         if (hasOverlay) {
             binding.tvOverlayStatus.text = "✓ الظهور فوق التطبيقات: مفعّل"
@@ -750,45 +796,46 @@ class MainActivity : AppCompatActivity() {
             binding.btnGrantOverlay.text = "السماح"
         }
 
-        if (hasAccessibility) {
-            binding.tvAccessibilityStatus.text = "✓ متابعة التمرير: مفعّلة"
-            binding.tvAccessibilityStatus.setTextColor(Color.parseColor("#00E676"))
-            binding.btnGrantAccessibility.isEnabled = false
-            binding.btnGrantAccessibility.text = "مفعّل"
-        } else {
-            binding.tvAccessibilityStatus.text = "• متابعة التمرير: غير مفعّلة"
-            binding.tvAccessibilityStatus.setTextColor(Color.parseColor("#9DA5B4"))
-            binding.btnGrantAccessibility.isEnabled = true
-            binding.btnGrantAccessibility.text = "تفعيل"
+        val mode = scrollMode()
+        val (status, action) = when (mode) {
+            ScrollMode.FOLLOWING -> "✓ متابعة التمرير متصلة" to "إيقاف"
+            ScrollMode.PAUSED -> "متابعة التمرير متوقفة باختيارك" to "متابعة"
+            ScrollMode.DISCONNECTED -> "الخدمة مفعّلة لكن مفصولة. أوقفها ثم فعّلها في النظام." to "إصلاح"
+            ScrollMode.OFF -> "متابعة التمرير غير مفعّلة" to "تفعيل"
         }
-    }
-
-    private fun isAccessibilityServiceRunning(): Boolean {
-        val am = getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
-        val runningServices = am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
-        for (service in runningServices) {
-            if (service.resolveInfo.serviceInfo.packageName == packageName) {
-                return true
-            }
-        }
-        return false
+        binding.tvAccessibilityStatus.text = status
+        binding.tvAccessibilityStatus.setTextColor(Color.parseColor(when (mode) {
+            ScrollMode.FOLLOWING -> "#00E676"
+            ScrollMode.DISCONNECTED -> "#FFB74D"
+            else -> "#9DA5B4"
+        }))
+        binding.btnGrantAccessibility.text = action
     }
 
     private fun updateServiceButtonState() {
+        val hint = when (scrollMode()) {
+            ScrollMode.DISCONNECTED -> "خدمة التمرير مفصولة، افتح الإعدادات لإصلاحها"
+            ScrollMode.FOLLOWING -> ""
+            else -> "ترجمة يدوية بعد التمرير بلمسة على الزر العائم"
+        }
         if (ScreenCaptureService.instance != null) {
             binding.btnToggleService.text = "إيقاف المترجم العائم"
-            binding.tvHomeStatus.text = "خدمة الترجمة تعمل"
+            binding.tvHomeStatus.text = hint.ifBlank { "خدمة الترجمة تعمل" }
             binding.btnToggleService.setBackgroundColor(Color.parseColor("#FF8A80"))
         } else {
             binding.btnToggleService.text = "تشغيل المترجم العائم"
-            binding.tvHomeStatus.text = "جاهز للتشغيل"
+            binding.tvHomeStatus.text = when {
+                !Settings.canDrawOverlays(this) -> "اسمح بالظهور فوق التطبيقات أولًا"
+                hint.isNotEmpty() -> hint
+                else -> "جاهز. تأكيد مشاركة الشاشة مطلوب لكل جلسة"
+            }
             binding.btnToggleService.setBackgroundColor(Color.parseColor("#B392FF"))
         }
     }
 
     private fun checkAndStartService() {
         if (!Settings.canDrawOverlays(this)) {
-            Toast.makeText(this, "Please grant Overlay permission first", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "اسمح بالظهور فوق التطبيقات أولًا", Toast.LENGTH_SHORT).show()
             binding.btnGrantOverlay.performClick()
             return
         }

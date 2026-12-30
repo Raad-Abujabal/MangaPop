@@ -25,7 +25,8 @@ class FloatingControlView(
     private val layoutParams: WindowManager.LayoutParams,
     private val onToggleStateChanged: (isActive: Boolean) -> Unit,
     private val onTranslateRequested: () -> Unit,
-    private val onLongPress: () -> Unit
+    private val onLongPress: () -> Unit,
+    private val needsManualCapture: () -> Boolean = { false }
 ) : FrameLayout(context) {
 
     // Status: true = Running & Translating, false = Paused (Stopped)
@@ -255,7 +256,7 @@ class FloatingControlView(
 
                 if (!isDragging && !isLongPressTriggered) {
                     performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
-                    toggleState()
+                    if (isActive && needsManualCapture()) onTranslateRequested() else toggleState()
                 }
 
                 scheduleAutoDock()
