@@ -5,6 +5,17 @@ import org.junit.Test
 import java.nio.ByteBuffer
 
 class ScrollGuardTest {
+    @Test fun earlyLookupNeverExtendsTheDeadline() {
+        assertEquals(50L, ScrollGuard.captureDelay(175))
+        assertEquals(24L, ScrollGuard.captureDelay(24))
+    }
+
+    @Test fun rejectShortOrChangedRechecks() {
+        assertFalse(ScrollGuard.confirmed(31_999_999, true))
+        assertFalse(ScrollGuard.confirmed(56_000_000, false))
+        assertTrue(ScrollGuard.confirmed(56_000_000, true))
+    }
+
     @Test fun grantAloneDoesNotMeanConnected() {
         assertEquals(ScrollMode.DISCONNECTED, ReadingSession.mode(true, false, true))
         assertEquals(ScrollMode.OFF, ReadingSession.mode(false, false, true))

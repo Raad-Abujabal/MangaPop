@@ -162,6 +162,24 @@ class ScrollAccessibilityService : AccessibilityService() {
         Log.i(TAG, "ScrollAccessibilityService connected and ready.")
     }
 
+    // A touch plus a changed frame is a hint, never a separate translation.
+    // Allow two delivery windows for a normal accessibility callback to take
+    // ownership. Both paths use the same removable runnable.
+    internal fun onVerifiedMotion() {
+        if (isScrolling || !following || instance !== this) return
+        val service = ScreenCaptureService.instance ?: return
+        val now = SystemClock.uptimeMillis()
+        service.notePageSignal(now)
+        isScrolling = true
+        offsetY = 0L
+        service.onScrollStarted()
+        workAt = now + CONTENT_CHANGE_DEBOUNCE_MS
+        handler.removeCallbacks(contentChangeRunnable)
+        handler.removeCallbacks(scrollStopRunnable)
+        handler.postDelayed(scrollStopRunnable, DELIVERY_WINDOW_MS * 2)
+        Log.i("MangaPopPerf", "stage=motion_hint")
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (!following || instance !== this || event == null || ScreenCaptureService.instance == null) return
 
@@ -183,7 +201,7 @@ class ScrollAccessibilityService : AccessibilityService() {
                 handler.removeCallbacks(contentChangeRunnable)
                 val plan = motion.plan(event.eventTime, SystemClock.uptimeMillis())
                 workAt = plan.workAtMs
-                handler.postDelayed(scrollStopRunnable, plan.captureInMs)
+                handler.postDelayed(scrollStopRunnable, ScrollGuard.captureDelay(plan.captureInMs))
             }
 
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {

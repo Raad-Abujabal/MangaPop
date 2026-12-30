@@ -750,6 +750,7 @@ class ScreenCaptureService : Service() {
                     overlayWindowManager = windowManager
                     isUsingAccessibilityOverlay = false
                 } catch (e: Exception) {
+                    overlayWindowManager = null
                     throw e
                 }
             }
@@ -811,11 +812,7 @@ class ScreenCaptureService : Service() {
                     true
                 } else false
             }
-            try {
-                windowManager.addView(floatingPill, pillParams)
-            } catch (e: Exception) {
-                throw e
-            }
+            windowManager.addView(floatingPill, pillParams)
         }
     }
 
@@ -989,9 +986,10 @@ class ScreenCaptureService : Service() {
                     if (start == null) first = next
                     else if (ScrollGuard.moved(start, next) && observed == currentGeneration.get() &&
                         !MainActivity.isOnScreen && following()) {
-                        Log.i("MangaPopPerf", "stage=missed_scroll")
-                        onScrollStarted()
-                        onScrollStopped()
+                        // Feed the same debounce as a real scroll. Do not race
+                        // a fallback capture against the reader's delayed event.
+                        val owner = ScrollAccessibilityService.instance ?: return@launch
+                        owner.onVerifiedMotion()
                         return@launch
                     }
                 }
@@ -1161,22 +1159,25 @@ class ScreenCaptureService : Service() {
         val gate = System.nanoTime()
         val verify = checkMovement && !hadBubbles && following()
         checkMovement = false
+        var verifiedAtGate = false
         val admitted = early.atAdmission(workAtMs - android.os.SystemClock.uptimeMillis()) {
             trace.record("settle", gate)
             if (hadBubbles || gen != currentGeneration.get() || captureSession !== session ||
                 MainActivity.isOnScreen) null
             else {
                 val refresh = System.nanoTime()
+                val waitedNs = refresh - gate
                 val newest = captureScreenBitmap(session, topPercent, bottomPercent, trace, route,
                     mode, language, replace = early)
                 val changed = newest != null && !early.signature.isVisuallyIdentical(newest.signature)
+                verifiedAtGate = ScrollGuard.confirmed(waitedNs, newest != null && !changed)
                 trace.record("settle_refresh", refresh, "changed=${if (changed) 1 else 0}")
                 newest
             }
         }
         // The last accessibility signal can precede the end of a fling. Only
         // miss-path frames need another display sample before paying for Vision.
-        val frame = if (!verify || admitted.replay != null) admitted else {
+        val frame = if (!verify || verifiedAtGate || admitted.replay != null) admitted else {
             var candidate = admitted
             val began = System.nanoTime()
             var moved = 0

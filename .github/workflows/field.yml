@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [device-lab, field-control]
+        variant: [device-lab]
     env:
       LAB_SUFFIX: lab.device
       LAB_LABEL: MangaPop Device

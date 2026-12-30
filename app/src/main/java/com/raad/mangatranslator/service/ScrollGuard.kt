@@ -7,6 +7,13 @@ import kotlin.math.abs
 internal object ScrollGuard {
     private const val COLS = 24
     private const val ROWS = 32
+
+    // Keep the original upload deadline. One 50 ms sampling interval is
+    // enough to start an exact replay lookup after a scroll event.
+    fun captureDelay(originalMs: Long) = minOf(originalMs, 50L)
+
+    fun confirmed(waitedNs: Long, exactMatch: Boolean): Boolean =
+        exactMatch && waitedNs >= 32_000_000L
     fun sample(buffer: ByteBuffer, stride: Int, width: Int, top: Int, height: Int): IntArray {
         val origin = buffer.position()
         return IntArray(COLS * ROWS) { i ->
