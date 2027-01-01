@@ -1230,6 +1230,21 @@ class ScreenCaptureService : Service() {
             lastFrameSignature = null
             floatingPill?.setTranslating(true)
             if (useGemini) {
+                // Show the previously completed recovery for this verified frame while
+                // Vision retries. Keep the preferred result separate and replace this
+                // preview as soon as fresh Vision output is available.
+                val recoveryPreview = withContext(Dispatchers.Default) {
+                    frameReplayCache.findMatch(signature.recoveryRoute())
+                }
+                if (gen != currentGeneration.get()) return PipelineResult.TransientFailure()
+                if (recoveryPreview != null && gen == currentGeneration.get()) {
+                    ghostOverlay?.updateMeasured(recoveryPreview) { count ->
+                        if (gen == currentGeneration.get()) {
+                            trace.record("recovery_preview", trace.eventNanos, "count=$count")
+                            if (count > 0) trace.draw(false, count)
+                        }
+                    }
+                }
                 // In novel mode, try local OCR plus a single text-only Gemini request.
                 // Keep the original bitmap for Vision fallback if OCR or translation fails.
                 if (!visionSlot.rechecking && readingMode == "novel" && selectedLanguage == "en" &&
@@ -1246,7 +1261,7 @@ class ScreenCaptureService : Service() {
                     } catch (_: RuntimeException) { emptyList() }
                     if (gen != currentGeneration.get()) return PipelineResult.TransientFailure()
                     trace.record("scroll_verify", start, "count=${hits.size}")
-                    if (hits.isNotEmpty()) {
+                    if (hits.isNotEmpty() && recoveryPreview == null) {
                         // A carried dialogue is not a newly translated bubble.
                         ghostOverlay?.updateMeasured(hits) { count ->
                             if (gen == currentGeneration.get())
@@ -1313,7 +1328,7 @@ class ScreenCaptureService : Service() {
                 } catch (e: Exception) {
                     Log.w(TAG, "Gemini vision failed (${e.javaClass.simpleName}), falling back to local OCR")
                 }
-                if (gen == currentGeneration.get() && ghostOverlay?.hasVisibleBubbles() == true)
+                if (recoveryPreview == null && gen == currentGeneration.get() && ghostOverlay?.hasVisibleBubbles() == true)
                     ghostOverlay?.clearImmediately()
             }
 

@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">MangaPop - مترجم المانجا</string>
+    <string name="app_name">MangaPop</string>
     <string name="accessibility_service_description">يكتشف التمرير داخل متصفح Brave وتطبيقات المانجا لترجمة الحوارات إلى العربية تلقائياً وبشكل فوري.</string>
     <string name="overlay_perm_granted">إذن النافذة العائمة: مفعّل</string>
     <string name="overlay_perm_missing">إذن النافذة العائمة: غير ممنوح</string>
@@ -10,3 +10,5 @@
     <string name="btn_start_service">🚀 تشغيل خدمة المترجم العائم</string>
     <string name="btn_stop_service">🛑 إيقاف خدمة الترجمة</string>
 </resources>
+
+

@@ -11,8 +11,8 @@ android {
         applicationId = "com.raad.mangatranslator"
         minSdk = 26
         targetSdk = 34
-        versionCode = 29
-        versionName = "2.2.1"
+        versionCode = 30
+        versionName = "2.2.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -26,7 +26,7 @@ android {
             // A separate, non-debuggable installation when the original signing key is unavailable.
             // Normal release builds keep their existing application ID and production signing flow.
             if (providers.gradleProperty("deviceBuild").orNull == "true") {
-                applicationIdSuffix = ".perf"
+                applicationIdSuffix = ".perf.lab.device"
                 signingConfig = signingConfigs.getByName("debug")
             }
             isMinifyEnabled = false
@@ -79,3 +79,5 @@ dependencies {
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.0")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }
+
+
