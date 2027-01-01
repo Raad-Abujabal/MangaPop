@@ -101,10 +101,11 @@ class DeviceSafetyTest {
         try {
             val normal = engine.recognizeText(image, "en", 37, "manga")
             val recovery = engine.recognizeText(image, "en", 37, "manga", recoverEmptyVision = true)
-            val half = exact(normal)
+            val normalCount = exact(normal)
             val native = exact(recovery)
-            android.util.Log.i("MPDevice", "denseRecovery phrases=${lines.size} half=$half native=$native")
-            assertTrue("native=$native half=$half", native >= 10 && native >= half)
+            android.util.Log.i("MPDevice", "denseRecovery phrases=${lines.size} normal=$normalCount native=$native")
+            assertTrue("normal=$normalCount", normalCount >= 10)
+            assertTrue("native=$native normal=$normalCount", native >= 10 && native >= normalCount)
             val items = (recovery as OcrResult.Success).candidates
             assertTrue(items.all { it.bounds.top >= 37 && it.bounds.bottom <= image.height + 37 })
             assertTrue(items.any { it.bounds.centerY() in 193..222 && it.bounds.centerX() < 500 })

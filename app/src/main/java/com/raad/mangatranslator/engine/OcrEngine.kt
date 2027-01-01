@@ -419,8 +419,18 @@ class OcrEngine(
                 val rescue = recoverEmptyVision && language == "en"
                 val nativeRecovery = recoverEmptyVision && readingMode == "manga" &&
                     (language == "en" || language == "auto")
-                val initial = recognizeOwned(bitmap, language, topOffsetPx, readingMode, lease,
+                var initial = recognizeOwned(bitmap, language, topOffsetPx, readingMode, lease,
                     nativeSize = nativeRecovery)
+                // Small Latin dialogue can disappear completely after downsampling.
+                // Retry only an empty manga scan, keeping successful scans and Vision
+                // recovery unchanged. Auto still tries other scripts if Latin is empty.
+                if (initial === OcrResult.Empty && readingMode == "manga" && !nativeRecovery &&
+                    (language == "en" || language == "auto")) {
+                    coroutineContext.ensureActive()
+                    val start = System.nanoTime()
+                    initial = recognizeOwned(bitmap, language, topOffsetPx, readingMode, lease, nativeSize = true)
+                    coroutineContext[PageTrace]?.record("ocr_native_retry", start)
+                }
                 if (initial !== OcrResult.Empty || (language != "auto" && !rescue)) return@withContext initial
                 // Auto historically used Latin only. Only retry an empty result. Never
                 // override the reader's language or run several native tasks at once.
